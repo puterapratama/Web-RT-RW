@@ -1,8 +1,3 @@
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import {
-  collection,
-  onSnapshot,
-} from 'firebase/firestore';
 import {
   Activity,
   BarChart3,
@@ -14,14 +9,15 @@ import {
   Pause,
   Play,
   Receipt,
+  RefreshCw,
   Router,
   Settings,
-  ShieldAlert,
   ShieldCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AuthGate } from './components/AuthGate';
 import { BillingView } from './components/BillingView';
@@ -30,9 +26,8 @@ import { InventoryView } from './components/InventoryView';
 import { OperationalFinanceView } from './components/OperationalFinanceView';
 import { OverviewView } from './components/OverviewView';
 import { SettingsView } from './components/SettingsView';
-import { auth, db } from './lib/firebase';
-import { handleFirestoreError, OperationType } from './lib/firestoreErrors';
 import {
+  authFetch,
   completeInstallationAndActivateCustomer,
   createCashCategory,
   createCustomer,
@@ -45,15 +40,16 @@ import {
   deleteCustomerRecord,
   deleteInventoryItem,
   deleteOperationalTransaction,
-  ensureDefaultConfig,
+  fetchMembers,
+  fetchWorkspace,
   generateMonthlyInvoicesForActiveCustomers,
   getInventoryEvidence,
   getOperationalEvidence,
+  logoutSession,
   markInvoicePaid,
   recordInventoryInbound,
   recordInventoryOutbound,
   recordWaInvoiceDispatch,
-  resolveUserWebsiteRole,
   saveIntegrationConfig,
   seedInitialIspData,
   seedInventorySampleData,
@@ -90,19 +86,16 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Activity }>
   { id: 'operations', label: 'Keuangan Operasional', icon: Receipt },
   { id: 'inventory', label: 'Inventory & Stok', icon: Package },
   { id: 'analytics', label: 'Analitik & Pemasangan', icon: BarChart3 },
-  { id: 'settings', label: 'Pengaturan Integrasi', icon: Settings },
+  { id: 'settings', label: 'Akses Anggota & Integrasi', icon: Settings },
 ];
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [actualRole, setActualRole] = useState<WebsiteRole | null>(null);
-  const [roleLoading, setRoleLoading] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AccessRole | null>(null);
   const [previewAsUser, setPreviewAsUser] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Firestore synced state
+  // Supabase synced state
   const [plans, setPlans] = useState<ServicePlan[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -114,7 +107,7 @@ export default function App() {
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
   const [accessRoles, setAccessRoles] = useState<AccessRole[]>([]);
-  const [loadingData, setLoadingData] = useState(true);
+  const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [appError, setAppError] = useState<string | null>(null);
 
@@ -123,266 +116,56 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<MikrotikTelemetrySnapshot | null>(null);
   const [trafficHistory, setTrafficHistory] = useState<TrafficHistoryPoint[]>([]);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setAuthReady(true);
-      if (!currentUser) {
-        setActualRole(null);
-        setRoleLoading(false);
-        setPreviewAsUser(false);
-        setAccessRoles([]);
-        setPlans([]);
-        setCustomers([]);
-        setInvoices([]);
-        setInstallations([]);
-        setWaLogs([]);
-        setConfigs([]);
-        setOperationalTx([]);
-        setCashCategories([]);
-        setInventoryItems([]);
-        setInventoryMovements([]);
-        setLoadingData(false);
-      }
-    });
-    return () => unsub();
-  }, []);
+  const actualRole: WebsiteRole | null = currentUser ? currentUser.role : null;
 
-  useEffect(() => {
-    if (!authReady || !user) return;
-    let cancelled = false;
-    setRoleLoading(true);
-    void resolveUserWebsiteRole(user.uid, user.email, user.emailVerified)
-      .then((res) => {
-        if (cancelled) return;
-        setActualRole(res.role);
-        setRoleLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setActualRole(null);
-        setRoleLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, user]);
+  const refreshWorkspace = useCallback(
+    async (showSpinner = false) => {
+      if (!currentUser) return;
+      if (showSpinner) setLoadingData(true);
+      try {
+        const ws = await fetchWorkspace();
+        setPlans(ws.plans);
+        setCustomers(ws.customers);
+        setInvoices(ws.invoices);
+        setInstallations(ws.installations);
+        setWaLogs(ws.waLogs);
+        setConfigs(ws.configs);
+        setOperationalTx(ws.operationalTx);
+        setCashCategories(ws.cashCategories);
+        setInventoryItems(ws.inventoryItems);
+        setInventoryMovements(ws.inventoryMovements);
 
-  const configInitRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!authReady || !user || roleLoading) return;
-    if (!actualRole) {
-      setLoadingData(false);
-      return;
-    }
-    setLoadingData(true);
-
-    const unsubPlans = onSnapshot(
-      collection(db, 'service_plans'),
-      (snap) => {
-        setPlans(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServicePlan, 'id'>) })));
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'service_plans');
-      }
-    );
-
-    const unsubCustomers = onSnapshot(
-      collection(db, 'customers'),
-      (snap) => {
-        setCustomers(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<Customer, 'id'>) }))
-            .sort((a, b) => a.fullName.localeCompare(b.fullName))
-        );
-        setLoadingData(false);
-      },
-      (err) => {
-        setAppError(err.message);
-        setLoadingData(false);
-        handleFirestoreError(err, OperationType.LIST, 'customers');
-      }
-    );
-
-    const unsubInvoices = onSnapshot(
-      collection(db, 'invoices'),
-      (snap) => {
-        setInvoices(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<Invoice, 'id'>) }))
-            .sort((a, b) => b.dueDate.localeCompare(a.dueDate))
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'invoices');
-      }
-    );
-
-    const unsubInstallations = onSnapshot(
-      collection(db, 'installations'),
-      (snap) => {
-        setInstallations(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Installation, 'id'>) }))
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'installations');
-      }
-    );
-
-    const unsubLogs = onSnapshot(
-      collection(db, 'wa_logs'),
-      (snap) => {
-        setWaLogs(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<WaLog, 'id'>) }))
-            .sort((a, b) => {
-              const ta = a.createdAt?.toMillis?.() || 0;
-              const tb = b.createdAt?.toMillis?.() || 0;
-              return tb - ta;
-            })
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'wa_logs');
-      }
-    );
-
-    const unsubConfig = onSnapshot(
-      collection(db, 'integration_config'),
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<IntegrationConfig, 'id'>),
-        }));
-        setConfigs(list);
-        if (actualRole === 'admin' && list.length === 0 && configInitRef.current !== user.uid) {
-          configInitRef.current = user.uid;
-          void ensureDefaultConfig(user.uid);
+        if (currentUser.role === 'admin') {
+          const members = await fetchMembers();
+          setAccessRoles(members);
+        } else {
+          setAccessRoles([]);
         }
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'integration_config');
+        setAppError(null);
+      } catch (err) {
+        setAppError(err instanceof Error ? err.message : 'Gagal menyinkronkan data Supabase.');
+      } finally {
+        if (showSpinner) setLoadingData(false);
       }
-    );
+    },
+    [currentUser]
+  );
 
-    const unsubOperationalTx = onSnapshot(
-      collection(db, 'operational_transactions'),
-      (snap) => {
-        setOperationalTx(
-          snap.docs
-            .map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<OperationalTransaction, 'id'>),
-            }))
-            .sort((a, b) => b.txDate.localeCompare(a.txDate))
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'operational_transactions');
-      }
-    );
-
-    const unsubCashCategories = onSnapshot(
-      collection(db, 'cash_categories'),
-      (snap) => {
-        setCashCategories(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<CashCategory, 'id'>) }))
-            .sort((a, b) => a.name.localeCompare(b.name))
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'cash_categories');
-      }
-    );
-
-    const unsubInventoryItems = onSnapshot(
-      collection(db, 'inventory_items'),
-      (snap) => {
-        setInventoryItems(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryItem, 'id'>) }))
-            .sort((a, b) => a.name.localeCompare(b.name))
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'inventory_items');
-      }
-    );
-
-    const unsubInventoryMovements = onSnapshot(
-      collection(db, 'inventory_movements'),
-      (snap) => {
-        setInventoryMovements(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }))
-            .sort((a, b) => {
-              const dateCmp = b.movementDate.localeCompare(a.movementDate);
-              if (dateCmp !== 0) return dateCmp;
-              const ta = a.createdAt?.toMillis?.() || 0;
-              const tb = b.createdAt?.toMillis?.() || 0;
-              return tb - ta;
-            })
-        );
-      },
-      (err) => {
-        setAppError(err.message);
-        handleFirestoreError(err, OperationType.LIST, 'inventory_movements');
-      }
-    );
-
-    let unsubAccessRoles: (() => void) | null = null;
-    if (actualRole === 'admin') {
-      unsubAccessRoles = onSnapshot(
-        collection(db, 'access_roles'),
-        (snap) => {
-          setAccessRoles(
-            snap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<AccessRole, 'id'>) }))
-              .sort((a, b) => a.email.localeCompare(b.email))
-          );
-        },
-        (err) => {
-          setAppError(err.message);
-          handleFirestoreError(err, OperationType.LIST, 'access_roles');
-        }
-      );
-    } else {
-      setAccessRoles([]);
-    }
-
-    return () => {
-      unsubPlans();
-      unsubCustomers();
-      unsubInvoices();
-      unsubInstallations();
-      unsubLogs();
-      unsubConfig();
-      unsubOperationalTx();
-      unsubCashCategories();
-      unsubInventoryItems();
-      unsubInventoryMovements();
-      if (unsubAccessRoles) unsubAccessRoles();
-    };
-  }, [authReady, user, roleLoading, actualRole]);
+  useEffect(() => {
+    if (!currentUser) return;
+    void refreshWorkspace(true);
+    const syncTimer = setInterval(() => {
+      void refreshWorkspace(false);
+    }, 15000);
+    return () => clearInterval(syncTimer);
+  }, [currentUser, refreshWorkspace]);
 
   const activeConfig = useMemo(() => {
-    if (!user) return null;
-    return configs.find((c) => c.ownerId === user.uid) || configs[0] || null;
-  }, [configs, user]);
+    return configs[0] || null;
+  }, [configs]);
 
   const pollMikrotikTraffic = useCallback(async () => {
-    if (!user) return;
+    if (!currentUser) return;
     const planMap = new Map(plans.map((p) => [p.id, p]));
     const payloadCustomers = customers.map((c) => {
       const plan = planMap.get(c.planId);
@@ -397,9 +180,8 @@ export default function App() {
     });
 
     try {
-      const resp = await fetch('/api/mikrotik/traffic', {
+      const resp = await authFetch('/api/mikrotik/traffic', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           config: activeConfig,
           customers: payloadCustomers,
@@ -425,59 +207,46 @@ export default function App() {
     } catch {
       // Transient polling error handled silently until next cycle
     }
-  }, [user, plans, customers, activeConfig]);
+  }, [currentUser, plans, customers, activeConfig]);
 
   useEffect(() => {
-    if (!user || !actualRole || pollingPaused) return;
+    if (!currentUser || pollingPaused) return;
     void pollMikrotikTraffic();
     const timer = setInterval(() => {
       void pollMikrotikTraffic();
     }, 3000);
     return () => clearInterval(timer);
-  }, [user, actualRole, pollingPaused, pollMikrotikTraffic]);
+  }, [currentUser, pollingPaused, pollMikrotikTraffic]);
 
-  if (!authReady || (user && roleLoading)) {
-    return (
-      <div className="min-h-screen bg-[#070B12] text-slate-300 flex items-center justify-center text-sm">
-        Memuat sesi dan hak akses operator NOC...
-      </div>
-    );
+  async function handleLogout() {
+    await logoutSession();
+    setCurrentUser(null);
+    setPreviewAsUser(false);
+    setAccessRoles([]);
+    setPlans([]);
+    setCustomers([]);
+    setInvoices([]);
+    setInstallations([]);
+    setWaLogs([]);
+    setConfigs([]);
+    setOperationalTx([]);
+    setCashCategories([]);
+    setInventoryItems([]);
+    setInventoryMovements([]);
+    setTelemetry(null);
+    setTrafficHistory([]);
+    setAppError(null);
   }
 
-  if (!user) {
-    return <AuthGate />;
-  }
-
-  if (!actualRole) {
+  if (!currentUser || !actualRole) {
     return (
-      <div className="min-h-screen bg-[#070B12] text-slate-100 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-[#0F1623] border border-slate-800 rounded-xl p-6 space-y-4">
-          <div className="w-11 h-11 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center justify-center">
-            <ShieldAlert className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="font-display text-lg font-semibold text-white">
-              Akses Website Belum Terdaftar
-            </h1>
-            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-              Akun Google <span className="font-mono text-slate-200">{user.email}</span> belum
-              didaftarkan oleh Admin pada sistem 2 Akses Website (Akses Admin atau Akses User).
-            </p>
-            <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-              Hubungi Administrator NetPulse NOC untuk mendaftarkan email Anda di menu Pengaturan
-              Integrasi, lalu muat ulang halaman ini.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void signOut(auth)}
-            className="w-full py-2.5 px-4 rounded-lg border border-slate-700 hover:border-red-500/50 text-xs font-medium text-slate-200 hover:text-red-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Keluar / Ganti Akun Google</span>
-          </button>
-        </div>
-      </div>
+      <AuthGate
+        onAuthenticated={(member) => {
+          setCurrentUser(member);
+          setPreviewAsUser(false);
+          setActiveSection('overview');
+        }}
+      />
     );
   }
 
@@ -487,10 +256,11 @@ export default function App() {
   const currentNav = NAV_ITEMS.find((item) => item.id === activeSection) || NAV_ITEMS[0];
 
   async function handleSeedData() {
-    if (!user || !isAdmin) return;
+    if (!currentUser || !isAdmin) return;
     setSeeding(true);
     try {
-      await seedInitialIspData(user.uid);
+      await seedInitialIspData();
+      await refreshWorkspace(false);
     } finally {
       setSeeding(false);
     }
@@ -542,13 +312,29 @@ export default function App() {
                 </button>
               );
             })}
+
+            {actualRole === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewAsUser(false);
+                  setActiveSection('settings');
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full mt-2 px-3.5 py-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-semibold text-cyan-300 flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>Tambah Anggota (Admin)</span>
+              </button>
+            )}
           </nav>
         </div>
 
         <div className="p-4 border-t border-slate-800/90 space-y-3">
           <div className="text-xs space-y-1.5">
             <p className="text-slate-400 truncate">{activeConfig?.ispName || 'NetPulse RT/RW Net'}</p>
-            <p className="font-mono text-slate-200 truncate">{user.email}</p>
+            <p className="font-semibold text-white truncate">{currentUser.displayName}</p>
+            <p className="font-mono text-slate-400 truncate text-[11px]">{currentUser.email}</p>
             <div className="flex items-center gap-1.5 pt-0.5">
               {isAdmin ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-cyan-300">
@@ -558,7 +344,7 @@ export default function App() {
               ) : (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300">
                   <Eye className="w-3 h-3" />
-                  <span>Akses User (Lihat & Input)</span>
+                  <span>Akses User (Lihat &amp; Input)</span>
                 </span>
               )}
             </div>
@@ -593,7 +379,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => void signOut(auth)}
+            onClick={() => void handleLogout()}
             className="w-full py-2 px-3 rounded-lg border border-slate-800 hover:border-red-500/50 text-xs text-slate-300 hover:text-red-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -631,7 +417,16 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void refreshWorkspace(false)}
+              title="Sinkronkan Data Terbaru"
+              className="p-2 rounded-lg border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+
             <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-300 px-3 py-1.5 rounded-lg bg-[#070B12] border border-slate-800">
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -697,7 +492,10 @@ export default function App() {
               isAdmin={isAdmin}
               onSeedData={handleSeedData}
               onNavigate={setActiveSection}
-              onQuickMarkPaid={(invoiceId) => void markInvoicePaid(invoiceId)}
+              onQuickMarkPaid={async (invoiceId) => {
+                await markInvoicePaid(invoiceId);
+                await refreshWorkspace(false);
+              }}
             />
           )}
 
@@ -709,19 +507,24 @@ export default function App() {
               telemetry={telemetry}
               isAdmin={isAdmin}
               onCreateCustomer={async (payload) => {
-                await createCustomer(user.uid, payload);
+                await createCustomer(payload);
+                await refreshWorkspace(false);
               }}
               onUpdateCustomer={async (customerId, payload) => {
                 await updateCustomerProfile(customerId, payload);
+                await refreshWorkspace(false);
               }}
               onUpdateStatus={async (customerId, status, reason) => {
                 await updateCustomerStatus(customerId, status, reason);
+                await refreshWorkspace(false);
               }}
               onDeleteCustomer={async (customerId) => {
                 await deleteCustomerRecord(customerId);
+                await refreshWorkspace(false);
               }}
               onCreatePlan={async (payload) => {
-                await createServicePlan(user.uid, payload);
+                await createServicePlan(payload);
+                await refreshWorkspace(false);
               }}
             />
           )}
@@ -732,18 +535,19 @@ export default function App() {
               waLogs={waLogs}
               config={activeConfig}
               isAdmin={isAdmin}
-              onGenerateInvoices={(period) =>
-                generateMonthlyInvoicesForActiveCustomers(
-                  user.uid,
-                  customers,
-                  invoices,
-                  period
-                )
-              }
-              onMarkPaid={(invoiceId) => markInvoicePaid(invoiceId)}
-              onRecordWaDispatch={(invoice, params) =>
-                recordWaInvoiceDispatch(user.uid, invoice, params)
-              }
+              onGenerateInvoices={async (period) => {
+                const count = await generateMonthlyInvoicesForActiveCustomers(period);
+                await refreshWorkspace(false);
+                return count;
+              }}
+              onMarkPaid={async (invoiceId) => {
+                await markInvoicePaid(invoiceId);
+                await refreshWorkspace(false);
+              }}
+              onRecordWaDispatch={async (invoice, params) => {
+                await recordWaInvoiceDispatch(invoice, params);
+                await refreshWorkspace(false);
+              }}
             />
           )}
 
@@ -755,23 +559,29 @@ export default function App() {
               config={activeConfig}
               isAdmin={isAdmin}
               onCreateTransaction={async (payload) => {
-                await createOperationalTransaction(user.uid, payload);
+                await createOperationalTransaction(payload);
+                await refreshWorkspace(false);
               }}
               onUpdateTransaction={async (existingTx, payload) => {
-                await updateOperationalTransaction(user.uid, existingTx, payload);
+                await updateOperationalTransaction(existingTx, payload);
+                await refreshWorkspace(false);
               }}
               onDeleteTransaction={async (tx) => {
                 await deleteOperationalTransaction(tx);
+                await refreshWorkspace(false);
               }}
               onFetchEvidence={(evidenceId) => getOperationalEvidence(evidenceId)}
               onCreateCategory={async (name, txType) => {
-                await createCashCategory(user.uid, name, txType);
+                await createCashCategory(name, txType);
+                await refreshWorkspace(false);
               }}
               onDeleteCategory={async (catId) => {
                 await deleteCashCategory(catId);
+                await refreshWorkspace(false);
               }}
               onSeedOperationalSample={async () => {
-                await seedOperationalSampleData(user.uid);
+                await seedOperationalSampleData();
+                await refreshWorkspace(false);
               }}
             />
           )}
@@ -782,18 +592,35 @@ export default function App() {
               movements={inventoryMovements}
               config={activeConfig}
               isAdmin={isAdmin}
-              operatorEmail={user.email || ''}
-              onCreateItem={(payload) => createInventoryItem(user.uid, payload)}
-              onUpdateItem={(itemId, payload) => updateInventoryItemProfile(itemId, payload)}
-              onDeleteItem={(itemId) => deleteInventoryItem(itemId)}
-              onRecordInbound={(item, payload) =>
-                recordInventoryInbound(user.uid, item, payload)
-              }
-              onRecordOutbound={(item, payload) =>
-                recordInventoryOutbound(user.uid, item, inventoryMovements, payload)
-              }
+              operatorEmail={currentUser.displayName || currentUser.email}
+              onCreateItem={async (payload) => {
+                const id = await createInventoryItem(payload);
+                await refreshWorkspace(false);
+                return id;
+              }}
+              onUpdateItem={async (itemId, payload) => {
+                await updateInventoryItemProfile(itemId, payload);
+                await refreshWorkspace(false);
+              }}
+              onDeleteItem={async (itemId) => {
+                await deleteInventoryItem(itemId);
+                await refreshWorkspace(false);
+              }}
+              onRecordInbound={async (item, payload) => {
+                const moveId = await recordInventoryInbound(item, payload);
+                await refreshWorkspace(false);
+                return moveId;
+              }}
+              onRecordOutbound={async (item, payload) => {
+                const move = await recordInventoryOutbound(item, payload);
+                await refreshWorkspace(false);
+                return move;
+              }}
               onFetchEvidence={(evidenceId) => getInventoryEvidence(evidenceId)}
-              onSeedSampleInventory={() => seedInventorySampleData(user.uid)}
+              onSeedSampleInventory={async () => {
+                await seedInventorySampleData();
+                await refreshWorkspace(false);
+              }}
             />
           )}
 
@@ -805,10 +632,12 @@ export default function App() {
               plans={plans}
               isAdmin={isAdmin}
               onCreateInstallation={async (payload) => {
-                await createInstallationTicket(user.uid, payload);
+                await createInstallationTicket(payload);
+                await refreshWorkspace(false);
               }}
               onUpdateInstallationStatus={async (installId, status, notes) => {
                 await updateInstallationStatus(installId, status, notes);
+                await refreshWorkspace(false);
               }}
               onCompleteInstallationAndActivate={async (
                 install,
@@ -818,13 +647,13 @@ export default function App() {
                 dueDay
               ) => {
                 await completeInstallationAndActivateCustomer(
-                  user.uid,
                   install,
                   plan,
                   pppoeUser,
                   ipAddress,
                   dueDay
                 );
+                await refreshWorkspace(false);
               }}
             />
           )}
@@ -833,19 +662,20 @@ export default function App() {
             <SettingsView
               config={activeConfig}
               isAdmin={isAdmin}
-              currentUserEmail={user.email || ''}
+              currentUserEmail={currentUser.email}
               accessRoles={accessRoles}
               onSaveConfig={async (values) => {
-                const cfgId =
-                  activeConfig?.id ||
-                  `cfg_${user.uid}`.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
-                await saveIntegrationConfig(user.uid, cfgId, values);
+                const cfgId = activeConfig?.id || 'cfg_default';
+                await saveIntegrationConfig(cfgId, values);
+                await refreshWorkspace(false);
               }}
               onSaveAccessRole={async (payload) => {
-                await upsertAccessRole(user.uid, payload);
+                await upsertAccessRole(payload);
+                await refreshWorkspace(false);
               }}
               onDeleteAccessRole={async (roleId) => {
                 await deleteAccessRole(roleId);
+                await refreshWorkspace(false);
               }}
             />
           )}

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatDateId, formatIdr, getTodayIso } from '../lib/formatters';
+import { authFetch } from '../lib/ispService';
 import type {
   Customer,
   CustomerStatus,
@@ -210,9 +211,8 @@ export function CustomersView({
     const nextIsolate = cust.status === 'active';
     setBusyAction(cust.id);
     try {
-      const resp = await fetch('/api/mikrotik/toggle-isolate', {
+      const resp = await authFetch('/api/mikrotik/toggle-isolate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           config,
           pppoeUser: cust.pppoeUser,

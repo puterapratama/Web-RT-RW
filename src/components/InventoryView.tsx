@@ -150,8 +150,8 @@ export function InventoryView({
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [itemSku, setItemSku] = useState('');
   const [itemName, setItemName] = useState('');
-  const [itemCategory, setItemCategory] = useState(INVENTORY_CATEGORIES[0]);
-  const [itemUnit, setItemUnit] = useState(INVENTORY_UNITS[0]);
+  const [itemCategory, setItemCategory] = useState<string>(INVENTORY_CATEGORIES[0]);
+  const [itemUnit, setItemUnit] = useState<string>(INVENTORY_UNITS[0]);
   const [itemMinStock, setItemMinStock] = useState(2);
   const [itemLocation, setItemLocation] = useState('Gudang Utama');
   const [itemOwnershipType, setItemOwnershipType] = useState<InventoryOwnership>('own');

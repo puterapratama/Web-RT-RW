@@ -13,7 +13,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BOOTSTRAPPED_ADMIN_EMAIL, DEFAULT_WA_TEMPLATE } from '../lib/ispService';
+import { authFetch, DEFAULT_WA_TEMPLATE } from '../lib/ispService';
 import type {
   AccessRole,
   IntegrationConfig,
@@ -30,10 +30,12 @@ interface SettingsViewProps {
     values: Omit<IntegrationConfig, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
   onSaveAccessRole: (payload: {
+    id?: string;
     email: string;
     displayName: string;
     role: WebsiteRole;
     isActive: boolean;
+    password?: string;
   }) => Promise<void>;
   onDeleteAccessRole: (roleId: string) => Promise<void>;
 }
@@ -73,7 +75,10 @@ export function SettingsView({
   // Access Role Management form state (Admin only)
   const [newEmail, setNewEmail] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<WebsiteRole>('user');
+  const [resetMemberId, setResetMemberId] = useState<string | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
   const [roleBusy, setRoleBusy] = useState(false);
   const [roleNotice, setRoleNotice] = useState<string | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
@@ -109,9 +114,8 @@ export function SettingsView({
     setTestingRouter(true);
     setRouterTestResult(null);
     try {
-      const resp = await fetch('/api/mikrotik/test', {
+      const resp = await authFetch('/api/mikrotik/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           host: mikrotikHost,
           port: mikrotikPort,
@@ -181,12 +185,12 @@ export function SettingsView({
     setRoleError(null);
     setRoleNotice(null);
     const cleanEmail = newEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setRoleError('Masukkan alamat email Google yang valid.');
+    if (!cleanEmail || cleanEmail.length < 3) {
+      setRoleError('Masukkan email atau username anggota minimal 3 karakter.');
       return;
     }
-    if (cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL) {
-      setRoleError('Email Admin Utama sudah memiliki akses penuh permanen.');
+    if (newPassword.trim().length < 6) {
+      setRoleError('Password awal anggota minimal 6 karakter.');
       return;
     }
 
@@ -197,14 +201,48 @@ export function SettingsView({
         displayName: newDisplayName.trim() || cleanEmail.split('@')[0],
         role: newRole,
         isActive: true,
+        password: newPassword.trim(),
       });
       setRoleNotice(
-        `Akses ${newRole === 'admin' ? 'Admin (Edit, Tambah, Hapus)' : 'User (Lihat & Input Saja)'} untuk ${cleanEmail} berhasil disimpan.`
+        `Anggota "${cleanEmail}" dengan ${
+          newRole === 'admin'
+            ? 'Akses Admin (Edit, Tambah, Hapus)'
+            : 'Akses User (Lihat & Input Saja)'
+        } berhasil ditambahkan.`
       );
       setNewEmail('');
       setNewDisplayName('');
+      setNewPassword('');
     } catch (err) {
-      setRoleError(err instanceof Error ? err.message : 'Gagal menyimpan hak akses.');
+      setRoleError(err instanceof Error ? err.message : 'Gagal menyimpan hak akses anggota.');
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
+  async function handleResetMemberPassword(ar: AccessRole) {
+    if (!isAdmin) return;
+    if (resetPasswordValue.trim().length < 6) {
+      setRoleError('Password baru anggota minimal 6 karakter.');
+      return;
+    }
+    setRoleBusy(true);
+    setRoleError(null);
+    setRoleNotice(null);
+    try {
+      await onSaveAccessRole({
+        id: ar.id,
+        email: ar.email,
+        displayName: ar.displayName,
+        role: ar.role,
+        isActive: ar.isActive,
+        password: resetPasswordValue.trim(),
+      });
+      setRoleNotice(`Password untuk "${ar.email}" berhasil diperbarui.`);
+      setResetMemberId(null);
+      setResetPasswordValue('');
+    } catch (err) {
+      setRoleError(err instanceof Error ? err.message : 'Gagal memperbarui password.');
     } finally {
       setRoleBusy(false);
     }
@@ -237,8 +275,8 @@ export function SettingsView({
               </h2>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Daftarkan akun Google staf Anda. Penegakan hak akses berlaku di sisi antarmuka
-              maupun aturan keamanan database cloud.
+              Tambahkan anggota tim beserta username/email, password login, dan level aksesnya
+              (tersimpan aman di database Supabase).
             </p>
           </div>
         </div>
@@ -252,7 +290,7 @@ export function SettingsView({
             <p className="text-slate-400 leading-relaxed">
               Dapat <strong className="text-slate-200">melihat, menambahkan, mengedit,</strong>{' '}
               dan <strong className="text-slate-200">menghapus</strong> seluruh data di website,
-              termasuk mengisolir/melunaskan tagihan &amp; mengelola akun pengguna.
+              termasuk mengisolir/melunaskan tagihan &amp; mengelola akun anggota.
             </p>
           </div>
           <div className="p-3.5 rounded-lg bg-[#070B12] border border-slate-800 space-y-1">
@@ -286,35 +324,49 @@ export function SettingsView({
               onSubmit={handleAddRole}
               className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs bg-[#070B12] p-4 rounded-lg border border-slate-800"
             >
-              <label className="md:col-span-4">
-                <span className="text-slate-300">Email Google Akun *</span>
+              <label className="md:col-span-3">
+                <span className="text-slate-300">Email / Username Login *</span>
                 <input
-                  type="email"
                   required
+                  minLength={3}
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="staf.gudang@gmail.com"
+                  placeholder="staf.gudang@isp.id"
                   className="mt-1.5 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100 font-mono"
                 />
               </label>
               <label className="md:col-span-3">
-                <span className="text-slate-300">Nama Operator / Staf</span>
+                <span className="text-slate-300">Nama Lengkap *</span>
                 <input
+                  required
+                  minLength={2}
                   value={newDisplayName}
                   onChange={(e) => setNewDisplayName(e.target.value)}
                   placeholder="misal: Dimas Gudang"
                   className="mt-1.5 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100"
                 />
               </label>
-              <label className="md:col-span-3">
-                <span className="text-slate-300">Level Akses Website *</span>
+              <label className="md:col-span-2">
+                <span className="text-slate-300">Password Awal *</span>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min. 6 karakter"
+                  className="mt-1.5 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100"
+                />
+              </label>
+              <label className="md:col-span-2">
+                <span className="text-slate-300">Level Akses *</span>
                 <select
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value as WebsiteRole)}
                   className="mt-1.5 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100"
                 >
-                  <option value="user">Akses User (Lihat &amp; Input Saja)</option>
-                  <option value="admin">Akses Admin (Edit, Tambah, Hapus)</option>
+                  <option value="user">Akses User (Lihat &amp; Input)</option>
+                  <option value="admin">Akses Admin (Full)</option>
                 </select>
               </label>
               <div className="md:col-span-2">
@@ -324,98 +376,141 @@ export function SettingsView({
                   className="w-full py-2 px-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{roleBusy ? 'Menyimpan...' : 'Simpan Akses'}</span>
+                  <span>{roleBusy ? 'Menyimpan...' : 'Tambah Anggota'}</span>
                 </button>
               </div>
             </form>
 
             <div className="border border-slate-800 rounded-lg divide-y divide-slate-800 bg-[#070B12] text-xs">
-              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="font-semibold text-white flex items-center gap-2">
-                    <span>Admin Utama (Owner Sistem)</span>
-                    <span className="text-[11px] font-mono text-cyan-400">
-                      · Aktif Permanen
-                    </span>
-                  </p>
-                  <p className="font-mono text-slate-400 mt-0.5">{BOOTSTRAPPED_ADMIN_EMAIL}</p>
-                </div>
-                <span className="text-cyan-300 font-semibold">
-                  Akses Admin (Edit, Tambah, Hapus)
-                </span>
-              </div>
+              {accessRoles.map((ar) => {
+                const isSelf = ar.email.toLowerCase() === currentUserEmail.toLowerCase();
+                const isPrimary =
+                  ar.createdBy === 'primary_admin' ||
+                  ar.createdBy === 'env_admin' ||
+                  ar.createdBy === 'bootstrap';
+                return (
+                  <div key={ar.id} className="px-4 py-3 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-slate-100 flex items-center gap-2">
+                          <span>{ar.displayName}</span>
+                          {isPrimary && (
+                            <span className="text-[11px] font-semibold text-cyan-300">
+                              · Admin Utama
+                            </span>
+                          )}
+                          {isSelf && (
+                            <span className="text-[11px] font-mono text-cyan-400">· Anda</span>
+                          )}
+                          <span
+                            className={
+                              ar.isActive
+                                ? 'text-emerald-400 text-[11px]'
+                                : 'text-red-400 text-[11px]'
+                            }
+                          >
+                            · {ar.isActive ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </p>
+                        <p className="font-mono text-slate-400 mt-0.5">{ar.email}</p>
+                      </div>
 
-              {accessRoles.map((ar) => (
-                <div
-                  key={ar.id}
-                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div>
-                    <p className="font-semibold text-slate-100 flex items-center gap-2">
-                      <span>{ar.displayName}</span>
-                      <span
-                        className={
-                          ar.isActive ? 'text-emerald-400 text-[11px]' : 'text-red-400 text-[11px]'
-                        }
-                      >
-                        · {ar.isActive ? 'Aktif' : 'Nonaktif'}
-                      </span>
-                    </p>
-                    <p className="font-mono text-slate-400 mt-0.5">{ar.email}</p>
-                  </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          disabled={isSelf || isPrimary}
+                          value={ar.role}
+                          onChange={(e) =>
+                            void onSaveAccessRole({
+                              id: ar.id,
+                              email: ar.email,
+                              displayName: ar.displayName,
+                              role: e.target.value as WebsiteRole,
+                              isActive: ar.isActive,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-md bg-[#0F1623] border border-slate-700 disabled:opacity-60 text-xs text-slate-100"
+                        >
+                          <option value="user">Akses User (Lihat &amp; Input)</option>
+                          <option value="admin">Akses Admin (Edit, Tambah, Hapus)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetMemberId(resetMemberId === ar.id ? null : ar.id);
+                            setResetPasswordValue('');
+                          }}
+                          className="px-2.5 py-1.5 rounded-md border border-slate-700 hover:border-cyan-500/60 text-xs text-slate-300 cursor-pointer"
+                        >
+                          Ubah Password
+                        </button>
+                        {!isSelf && !isPrimary && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveAccessRole({
+                                  id: ar.id,
+                                  email: ar.email,
+                                  displayName: ar.displayName,
+                                  role: ar.role,
+                                  isActive: !ar.isActive,
+                                })
+                              }
+                              className={`px-2.5 py-1.5 rounded-md border text-xs cursor-pointer ${
+                                ar.isActive
+                                  ? 'border-amber-500/40 text-amber-300 hover:bg-amber-500/10'
+                                  : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10'
+                              }`}
+                            >
+                              {ar.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteAccessRole(ar.id)}
+                              title="Hapus Anggota"
+                              className="p-1.5 rounded-md border border-slate-700 hover:border-red-500 text-slate-400 hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={ar.role}
-                      onChange={(e) =>
-                        void onSaveAccessRole({
-                          email: ar.email,
-                          displayName: ar.displayName,
-                          role: e.target.value as WebsiteRole,
-                          isActive: ar.isActive,
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-md bg-[#0F1623] border border-slate-700 text-xs text-slate-100"
-                    >
-                      <option value="user">Akses User (Lihat &amp; Input)</option>
-                      <option value="admin">Akses Admin (Edit, Tambah, Hapus)</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onSaveAccessRole({
-                          email: ar.email,
-                          displayName: ar.displayName,
-                          role: ar.role,
-                          isActive: !ar.isActive,
-                        })
-                      }
-                      className={`px-2.5 py-1.5 rounded-md border text-xs cursor-pointer ${
-                        ar.isActive
-                          ? 'border-amber-500/40 text-amber-300 hover:bg-amber-500/10'
-                          : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10'
-                      }`}
-                    >
-                      {ar.isActive ? 'Nonaktifkan' : 'Aktifkan'}
-                    </button>
-                    {ar.email.toLowerCase() !== currentUserEmail.toLowerCase() && (
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteAccessRole(ar.id)}
-                        title="Hapus Akses Akun"
-                        className="p-1.5 rounded-md border border-slate-700 hover:border-red-500 text-slate-400 hover:text-red-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    {resetMemberId === ar.id && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                        <input
+                          type="password"
+                          minLength={6}
+                          value={resetPasswordValue}
+                          onChange={(e) => setResetPasswordValue(e.target.value)}
+                          placeholder="Password baru (min. 6 karakter)"
+                          className="px-3 py-1.5 rounded-md bg-[#0F1623] border border-slate-700 text-xs text-slate-100 flex-1 min-w-[200px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={roleBusy}
+                          onClick={() => void handleResetMemberPassword(ar)}
+                          className="px-3 py-1.5 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                        >
+                          Simpan Password Baru
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setResetMemberId(null)}
+                          className="px-2.5 py-1.5 rounded-md border border-slate-700 text-xs text-slate-400 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               {accessRoles.length === 0 && (
                 <p className="px-4 py-4 text-slate-500">
-                  Belum ada akun staf tambahan terdaftar. Tambahkan email Google di form di atas
-                  untuk memberikan Akses User atau Akses Admin tambahan.
+                  Belum ada anggota terdaftar. Gunakan form di atas untuk menambahkan anggota.
                 </p>
               )}
             </div>

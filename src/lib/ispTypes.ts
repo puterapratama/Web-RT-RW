@@ -1,4 +1,4 @@
-import type { Timestamp } from 'firebase/firestore';
+export type TimestampValue = string | { toMillis?: () => number };
 
 export type CustomerStatus = 'active' | 'suspended' | 'terminated';
 export type InvoiceStatus = 'unpaid' | 'overdue' | 'paid';
@@ -25,8 +25,8 @@ export interface ServicePlan {
   mikrotikProfile: string;
   isActive: boolean;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Customer {
@@ -46,8 +46,8 @@ export interface Customer {
   terminatedDate: string; // YYYY-MM-DD or ""
   terminationReason: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Invoice {
@@ -66,8 +66,8 @@ export interface Invoice {
   waLastSentAt: string;
   reminderCount: number;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Installation {
@@ -86,8 +86,8 @@ export interface Installation {
   status: InstallationStatus;
   linkedCustomerId: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface WaLog {
@@ -101,7 +101,7 @@ export interface WaLog {
   messagePreview: string;
   responseDetail: string;
   ownerId: string;
-  createdAt?: Timestamp;
+  createdAt?: TimestampValue;
 }
 
 export interface IntegrationConfig {
@@ -121,8 +121,8 @@ export interface IntegrationConfig {
   waApiKey: string;
   waTemplate: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface CustomerLiveTraffic {
@@ -169,8 +169,8 @@ export interface TransactionEvidence extends TransactionEvidenceInput {
   id: string;
   transactionId: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface OperationalTransaction {
@@ -186,8 +186,8 @@ export interface OperationalTransaction {
   evidenceName?: string;
   personName?: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface CashCategory {
@@ -195,8 +195,8 @@ export interface CashCategory {
   name: string;
   txType: CashTxType;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export type WebsiteRole = 'admin' | 'user';
@@ -208,8 +208,8 @@ export interface AccessRole {
   role: WebsiteRole;
   isActive: boolean;
   createdBy: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export type InventoryOwnership = 'own' | 'consignment';
@@ -232,8 +232,8 @@ export interface InventoryItem {
   partnerCompany?: string;
   lastMovementId?: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface InventoryMovement {
@@ -259,8 +259,8 @@ export interface InventoryMovement {
   ownershipType?: InventoryOwnership;
   partnerCompany?: string;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface InventoryEvidence extends TransactionEvidenceInput {
@@ -268,7 +268,7 @@ export interface InventoryEvidence extends TransactionEvidenceInput {
   movementId: string;
   docKind: InventoryDocKind;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 

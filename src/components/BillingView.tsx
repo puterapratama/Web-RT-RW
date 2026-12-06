@@ -17,7 +17,7 @@ import {
   getCurrentPeriod,
   normalizeWaPhone,
 } from '../lib/formatters';
-import { DEFAULT_WA_TEMPLATE } from '../lib/ispService';
+import { authFetch, DEFAULT_WA_TEMPLATE } from '../lib/ispService';
 import type {
   IntegrationConfig,
   Invoice,
@@ -147,9 +147,8 @@ export function BillingView({
     try {
       const useWaMeOnly =
         forceWaMe || !config || config.waProvider === 'wa_me_only' || !config.waEndpoint;
-      const resp = await fetch('/api/whatsapp/send', {
+      const resp = await authFetch('/api/whatsapp/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider: useWaMeOnly ? 'wa_me_only' : config?.waProvider,
           endpoint: useWaMeOnly ? '' : config?.waEndpoint,
@@ -214,9 +213,8 @@ export function BillingView({
         const msg = composeMessage(inv);
         const useGateway =
           config && config.waProvider !== 'wa_me_only' && Boolean(config.waEndpoint);
-        const resp = await fetch('/api/whatsapp/send', {
+        const resp = await authFetch('/api/whatsapp/send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             provider: useGateway ? config.waProvider : 'wa_me_only',
             endpoint: useGateway ? config.waEndpoint : '',

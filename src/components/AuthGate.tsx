@@ -1,29 +1,66 @@
-import { signInWithPopup } from 'firebase/auth';
-import { Activity, FileText, Router, ShieldCheck, TrendingUp } from 'lucide-react';
-import { useState } from 'react';
-import { auth, googleProvider } from '../lib/firebase';
+import {
+  Activity,
+  Database,
+  FileText,
+  KeyRound,
+  RefreshCw,
+  Router,
+  ShieldCheck,
+  TrendingUp,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  fetchAuthStatus,
+  loginWithCredentials,
+  type AuthStatusResponse,
+} from '../lib/ispService';
+import type { AccessRole } from '../lib/ispTypes';
 
-export function AuthGate() {
-  const [loading, setLoading] = useState(false);
+interface AuthGateProps {
+  onAuthenticated: (member: AccessRole) => void;
+}
+
+export function AuthGate({ onAuthenticated }: AuthGateProps) {
+  const [status, setStatus] = useState<AuthStatusResponse | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  async function handleGoogleLogin() {
-    setLoading(true);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  const loadStatus = useCallback(async () => {
+    setChecking(true);
     setErrorMsg(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const s = await fetchAuthStatus();
+      setStatus(s);
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
-      if (msg.includes('popup-closed-by-user')) {
-        setErrorMsg('Jendela login ditutup sebelum selesai. Silakan coba kembali.');
-      } else {
-        setErrorMsg(msg);
-      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memeriksa koneksi server.');
     } finally {
-      setLoading(false);
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
+
+  async function handleSubmitLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await loginWithCredentials({ email, password });
+      onAuthenticated(res.member);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Email/username atau password salah.');
+    } finally {
+      setSubmitting(false);
     }
   }
+
+  const needsSetupMode = Boolean(status?.supabaseConfigured && !status.schemaReady);
 
   return (
     <div className="min-h-screen bg-[#070B12] text-slate-100 flex items-center justify-center p-6">
@@ -39,8 +76,8 @@ export function AuthGate() {
             </h1>
             <p className="mt-3 text-sm text-slate-400 leading-relaxed max-w-lg">
               Kelola langganan bulanan, pantau traffic PPPoE/Queue secara real-time, kirim
-              invoice otomatis via WhatsApp saat jatuh tempo, dan lacak jadwal pemasangan
-              lapangan dalam satu konsol.
+              invoice otomatis via WhatsApp saat jatuh tempo, serta kelola kas dan inventory
+              dalam satu konsol berbasis Supabase.
             </p>
           </div>
 
@@ -48,9 +85,7 @@ export function AuthGate() {
             <div className="flex items-start gap-3">
               <Activity className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-slate-200">
-                  MikroTik RouterOS v7 API
-                </p>
+                <p className="text-xs font-semibold text-slate-200">MikroTik RouterOS v7 API</p>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Pantau Rx/Tx live &amp; isolir otomatis
                 </p>
@@ -59,9 +94,7 @@ export function AuthGate() {
             <div className="flex items-start gap-3">
               <FileText className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-slate-200">
-                  Invoice WhatsApp &amp; PDF
-                </p>
+                <p className="text-xs font-semibold text-slate-200">Invoice WhatsApp &amp; PDF</p>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Gateway API, wa.me &amp; cetak struk
                 </p>
@@ -70,22 +103,18 @@ export function AuthGate() {
             <div className="flex items-start gap-3">
               <TrendingUp className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-slate-200">
-                  Analitik Detail Per Titik
-                </p>
+                <p className="text-xs font-semibold text-slate-200">Keuangan &amp; Inventory</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Pendapatan, baru, terminated &amp; pasang
+                  Kas operasional, barang sendiri &amp; mitra
                 </p>
               </div>
             </div>
             <div className="flex items-start gap-3">
               <ShieldCheck className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-slate-200">
-                  Database Cloud Persisten
-                </p>
+                <p className="text-xs font-semibold text-slate-200">Akses Admin &amp; Anggota</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Sinkron real-time dengan login admin
+                  Otomatis mengenali akun Admin Utama &amp; User
                 </p>
               </div>
             </div>
@@ -93,39 +122,126 @@ export function AuthGate() {
         </div>
 
         <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-center bg-[#0B111C]">
-          <h2 className="text-lg font-display font-semibold text-white">
-            Masuk Operator NOC
-          </h2>
-          <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">
-            Gunakan akun Google terverifikasi untuk mengakses database billing, router, dan
-            jadwal instalasi ISP Anda.
-          </p>
-
-          {errorMsg && (
-            <div className="mt-4 p-3 rounded-lg bg-red-950/50 border border-red-800/80 text-xs text-red-300">
-              {errorMsg}
+          {checking ? (
+            <div className="text-xs text-slate-400 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+              <span>Memeriksa koneksi database Supabase...</span>
             </div>
+          ) : !status?.supabaseConfigured ? (
+            <div className="space-y-4">
+              <div className="w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center justify-center">
+                <Database className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-display font-semibold text-white">
+                  Hubungkan Environment Supabase
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">
+                  Tambahkan Environment Variables berikut pada pengaturan project Vercel (atau
+                  Secrets server), lalu jalankan file{' '}
+                  <span className="font-mono text-cyan-300">supabase/schema.sql</span> di Supabase
+                  SQL Editor:
+                </p>
+              </div>
+              <div className="p-3.5 rounded-lg bg-[#070B12] border border-slate-800 space-y-2 text-xs font-mono text-slate-300">
+                <p>1. SUPABASE_URL</p>
+                <p>2. SUPABASE_SERVICE_ROLE_KEY</p>
+                <p>3. ADMIN_EMAIL</p>
+                <p>4. ADMIN_PASSCODE</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadStatus()}
+                className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Periksa Koneksi Ulang</span>
+              </button>
+            </div>
+          ) : needsSetupMode ? (
+            <div className="space-y-4">
+              <div className="w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center justify-center">
+                <Database className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-display font-semibold text-white">
+                  Jalankan Skema SQL Supabase
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">
+                  Koneksi Supabase sudah terhubung, tetapi tabel belum dibuat. Buka{' '}
+                  <strong className="text-slate-200">Supabase Dashboard → SQL Editor</strong>,
+                  lalu jalankan isi file{' '}
+                  <span className="font-mono text-cyan-300">supabase/schema.sql</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadStatus()}
+                className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Saya Sudah Jalankan SQL — Cek Lagi</span>
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitLogin} className="space-y-4">
+              <div>
+                <h2 className="text-lg font-display font-semibold text-white">
+                  Masuk Operator NOC
+                </h2>
+                <p className="mt-1 text-xs text-slate-400 leading-relaxed">
+                  Masuk dengan akun Admin Utama atau akun anggota yang telah dibuat oleh Admin
+                  Utama.
+                </p>
+              </div>
+
+              {errorMsg && (
+                <div className="p-3 rounded-lg bg-red-950/50 border border-red-800/80 text-xs text-red-300">
+                  {errorMsg}
+                </div>
+              )}
+
+              <div className="space-y-3 text-xs">
+                <label className="block">
+                  <span className="text-slate-300">Email / Username *</span>
+                  <input
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@ispanda.id"
+                    autoComplete="username"
+                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-slate-300">Password *</span>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-800 text-slate-100 focus:border-cyan-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{submitting ? 'Memverifikasi...' : 'Masuk ke Konsol'}</span>
+              </button>
+
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Sistem otomatis mengenali akun Admin Utama &amp; anggota. Akun anggota/user baru
+                dibuat langsung oleh Admin Utama di dalam konsol.
+              </p>
+            </form>
           )}
-
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            disabled={loading}
-            className="mt-6 w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
-              />
-            </svg>
-            <span>{loading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
-          </button>
-
-          <p className="mt-6 text-xs text-slate-500 leading-relaxed">
-            Data setiap operator diisolasi secara aman dengan verifikasi identitas Firebase
-            Authentication.
-          </p>
         </div>
       </div>
     </div>
