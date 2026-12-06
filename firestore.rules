@@ -1,0 +1,718 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives & RBAC Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'puterapratama11@gmail.com';
+    }
+
+    function myAccessKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasActiveAccessRole(targetRole) {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/access_roles/$(myAccessKey()))
+        && get(/databases/$(database)/documents/access_roles/$(myAccessKey())).data.isActive == true
+        && get(/databases/$(database)/documents/access_roles/$(myAccessKey())).data.role == targetRole;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || hasActiveAccessRole('admin');
+    }
+
+    function isRoleUser() {
+      return !isAdmin() && hasActiveAccessRole('user');
+    }
+
+    function isWorkspaceMember() {
+      return isAdmin() || isRoleUser();
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['super_admin', 'operator']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessRole(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['admin', 'user']
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServicePlan(data) {
+      return data.keys().hasAll([
+          'name', 'downloadMbps', 'uploadMbps', 'priceIdr',
+          'mikrotikProfile', 'isActive', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'downloadMbps', 'uploadMbps', 'priceIdr',
+          'mikrotikProfile', 'isActive', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && (data.downloadMbps is int || data.downloadMbps is float) && data.downloadMbps > 0 && data.downloadMbps <= 100000
+        && (data.uploadMbps is int || data.uploadMbps is float) && data.uploadMbps > 0 && data.uploadMbps <= 100000
+        && (data.priceIdr is int || data.priceIdr is float) && data.priceIdr >= 0 && data.priceIdr <= 100000000
+        && data.mikrotikProfile is string && data.mikrotikProfile.size() >= 1 && data.mikrotikProfile.size() <= 64
+        && data.isActive is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'fullName', 'phone', 'address', 'odpCode', 'pppoeUser', 'ipAddress',
+          'planId', 'planName', 'monthlyFee', 'dueDay', 'status',
+          'joinedDate', 'terminatedDate', 'terminationReason',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fullName', 'phone', 'address', 'odpCode', 'pppoeUser', 'ipAddress',
+          'planId', 'planName', 'monthlyFee', 'dueDay', 'status',
+          'joinedDate', 'terminatedDate', 'terminationReason',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 && data.phone.matches('^[0-9+\\-]+$')
+        && data.address is string && data.address.size() >= 3 && data.address.size() <= 240
+        && data.odpCode is string && data.odpCode.size() >= 1 && data.odpCode.size() <= 60
+        && data.pppoeUser is string && data.pppoeUser.size() >= 2 && data.pppoeUser.size() <= 64
+        && data.ipAddress is string && data.ipAddress.size() >= 7 && data.ipAddress.size() <= 45
+        && isValidId(data.planId)
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80
+        && (data.monthlyFee is int || data.monthlyFee is float) && data.monthlyFee >= 0 && data.monthlyFee <= 100000000
+        && (data.dueDay is int || data.dueDay is float) && data.dueDay >= 1 && data.dueDay <= 31
+        && data.status in ['active', 'suspended', 'terminated']
+        && data.joinedDate is string && data.joinedDate.size() == 10 && data.joinedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.terminatedDate is string && data.terminatedDate.size() <= 10
+        && data.terminationReason is string && data.terminationReason.size() <= 200
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'invoiceNumber', 'customerId', 'customerName', 'customerPhone',
+          'planName', 'period', 'amount', 'dueDate', 'status', 'paidDate',
+          'waStatus', 'waLastSentAt', 'reminderCount', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceNumber', 'customerId', 'customerName', 'customerPhone',
+          'planName', 'period', 'amount', 'dueDate', 'status', 'paidDate',
+          'waStatus', 'waLastSentAt', 'reminderCount', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 4 && data.invoiceNumber.size() <= 40
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 24
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80
+        && data.period is string && data.period.size() == 7 && data.period.matches('^[0-9]{4}-[0-9]{2}$')
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 100000000
+        && data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['unpaid', 'overdue', 'paid']
+        && data.paidDate is string && data.paidDate.size() <= 20
+        && data.waStatus in ['pending', 'sent', 'failed']
+        && data.waLastSentAt is string && data.waLastSentAt.size() <= 40
+        && (data.reminderCount is int || data.reminderCount is float) && data.reminderCount >= 0 && data.reminderCount <= 1000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstallation(data) {
+      return data.keys().hasAll([
+          'ticketCode', 'prospectName', 'phone', 'address', 'odpLocation',
+          'planId', 'planName', 'scheduledDate', 'scheduledTime', 'technician',
+          'ontNotes', 'status', 'linkedCustomerId', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketCode', 'prospectName', 'phone', 'address', 'odpLocation',
+          'planId', 'planName', 'scheduledDate', 'scheduledTime', 'technician',
+          'ontNotes', 'status', 'linkedCustomerId', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.ticketCode is string && data.ticketCode.size() >= 3 && data.ticketCode.size() <= 32
+        && data.prospectName is string && data.prospectName.size() >= 2 && data.prospectName.size() <= 120
+        && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24
+        && data.address is string && data.address.size() >= 3 && data.address.size() <= 240
+        && data.odpLocation is string && data.odpLocation.size() >= 2 && data.odpLocation.size() <= 100
+        && isValidId(data.planId)
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80
+        && data.scheduledDate is string && data.scheduledDate.size() == 10 && data.scheduledDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.scheduledTime is string && data.scheduledTime.size() >= 4 && data.scheduledTime.size() <= 16
+        && data.technician is string && data.technician.size() >= 2 && data.technician.size() <= 80
+        && data.ontNotes is string && data.ontNotes.size() <= 300
+        && data.status in ['scheduled', 'survey', 'installing', 'completed', 'cancelled']
+        && data.linkedCustomerId is string && data.linkedCustomerId.size() <= 128
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWaLog(data) {
+      return data.keys().hasAll([
+          'invoiceId', 'customerId', 'customerName', 'phone', 'method',
+          'status', 'messagePreview', 'responseDetail', 'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'invoiceId', 'customerId', 'customerName', 'phone', 'method',
+          'status', 'messagePreview', 'responseDetail', 'ownerId', 'createdAt'
+        ])
+        && isValidId(data.invoiceId)
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24
+        && data.method in ['gateway_api', 'wa_me', 'pdf_print']
+        && data.status in ['sent', 'failed', 'opened']
+        && data.messagePreview is string && data.messagePreview.size() >= 1 && data.messagePreview.size() <= 800
+        && data.responseDetail is string && data.responseDetail.size() <= 300
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIntegrationConfig(data) {
+      return data.keys().hasAll([
+          'ispName', 'ispAddress', 'ispPhone', 'mikrotikHost', 'mikrotikPort',
+          'mikrotikUser', 'mikrotikPassword', 'mikrotikUseTls', 'mikrotikInterface',
+          'simulatorEnabled', 'waProvider', 'waEndpoint', 'waApiKey', 'waTemplate',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ispName', 'ispAddress', 'ispPhone', 'mikrotikHost', 'mikrotikPort',
+          'mikrotikUser', 'mikrotikPassword', 'mikrotikUseTls', 'mikrotikInterface',
+          'simulatorEnabled', 'waProvider', 'waEndpoint', 'waApiKey', 'waTemplate',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.ispName is string && data.ispName.size() >= 2 && data.ispName.size() <= 100
+        && data.ispAddress is string && data.ispAddress.size() <= 200
+        && data.ispPhone is string && data.ispPhone.size() <= 30
+        && data.mikrotikHost is string && data.mikrotikHost.size() <= 120
+        && (data.mikrotikPort is int || data.mikrotikPort is float) && data.mikrotikPort >= 1 && data.mikrotikPort <= 65535
+        && data.mikrotikUser is string && data.mikrotikUser.size() <= 64
+        && data.mikrotikPassword is string && data.mikrotikPassword.size() <= 128
+        && data.mikrotikUseTls is bool
+        && data.mikrotikInterface is string && data.mikrotikInterface.size() <= 64
+        && data.simulatorEnabled is bool
+        && data.waProvider in ['fonnte', 'wablas', 'custom_webhook', 'wa_me_only']
+        && data.waEndpoint is string && data.waEndpoint.size() <= 240
+        && data.waApiKey is string && data.waApiKey.size() <= 200
+        && data.waTemplate is string && data.waTemplate.size() >= 10 && data.waTemplate.size() <= 1000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOperationalTransaction(data) {
+      return data.keys().hasAll([
+          'txType', 'category', 'description', 'amount', 'txDate',
+          'paymentMethod', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'txType', 'category', 'description', 'amount', 'txDate',
+          'paymentMethod', 'notes', 'evidenceId', 'evidenceName', 'personName',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.txType in ['inflow', 'outflow']
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 240
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000
+        && data.txDate is string && data.txDate.size() == 10 && data.txDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.paymentMethod in ['transfer', 'cash', 'qris']
+        && data.notes is string && data.notes.size() <= 300
+        && (!('evidenceId' in data) || (data.evidenceId is string && data.evidenceId.size() <= 128))
+        && (!('evidenceName' in data) || (data.evidenceName is string && data.evidenceName.size() <= 160))
+        && (!('personName' in data) || (data.personName is string && data.personName.size() <= 100))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransactionEvidence(data) {
+      return data.keys().hasAll([
+          'transactionId', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'transactionId', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.transactionId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && (data.sizeBytes is int || data.sizeBytes is float) && data.sizeBytes >= 1 && data.sizeBytes <= 750000
+        && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 900000
+        && data.dataUrl.matches('^data:(image/(jpeg|png|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$')
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'sku', 'name', 'category', 'unit', 'currentStock', 'minStock',
+          'totalIn', 'totalOut', 'location', 'lastMovementDate',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sku', 'name', 'category', 'unit', 'currentStock', 'minStock',
+          'totalIn', 'totalOut', 'location', 'lastMovementDate',
+          'ownershipType', 'partnerCompany', 'lastMovementId',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && (data.currentStock is int || data.currentStock is float) && data.currentStock >= 0 && data.currentStock <= 10000000
+        && (data.minStock is int || data.minStock is float) && data.minStock >= 0 && data.minStock <= 1000000
+        && (data.totalIn is int || data.totalIn is float) && data.totalIn >= 0 && data.totalIn <= 10000000
+        && (data.totalOut is int || data.totalOut is float) && data.totalOut >= 0 && data.totalOut <= 10000000
+        && data.location is string && data.location.size() <= 100
+        && data.lastMovementDate is string && data.lastMovementDate.size() <= 10
+        && (!('ownershipType' in data) || data.ownershipType in ['own', 'consignment'])
+        && (!('partnerCompany' in data) || (data.partnerCompany is string && data.partnerCompany.size() <= 120))
+        && (!('ownershipType' in data) || data.ownershipType != 'consignment' || ('partnerCompany' in data && data.partnerCompany.size() >= 2))
+        && (!('lastMovementId' in data) || (data.lastMovementId is string && data.lastMovementId.size() <= 128))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryMovement(data) {
+      return data.keys().hasAll([
+          'movementType', 'itemId', 'itemSku', 'itemName', 'unit', 'quantity',
+          'stockBefore', 'stockAfter', 'movementDate', 'referenceNumber',
+          'supplierOrDestination', 'issuedBy', 'takenBy',
+          'suratJalanEvidenceId', 'suratJalanFileName',
+          'strukEvidenceId', 'strukFileName', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'movementType', 'itemId', 'itemSku', 'itemName', 'unit', 'quantity',
+          'stockBefore', 'stockAfter', 'movementDate', 'referenceNumber',
+          'supplierOrDestination', 'issuedBy', 'takenBy',
+          'suratJalanEvidenceId', 'suratJalanFileName',
+          'strukEvidenceId', 'strukFileName', 'notes',
+          'ownershipType', 'partnerCompany',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.movementType in ['in', 'out']
+        && isValidId(data.itemId)
+        && data.itemSku is string && data.itemSku.size() >= 1 && data.itemSku.size() <= 40
+        && data.itemName is string && data.itemName.size() >= 2 && data.itemName.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000
+        && (data.stockBefore is int || data.stockBefore is float) && data.stockBefore >= 0 && data.stockBefore <= 10000000
+        && (data.stockAfter is int || data.stockAfter is float) && data.stockAfter >= 0 && data.stockAfter <= 10000000
+        && data.movementDate is string && data.movementDate.size() == 10 && data.movementDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.referenceNumber is string && data.referenceNumber.size() <= 64
+        && data.supplierOrDestination is string && data.supplierOrDestination.size() <= 160
+        && data.issuedBy is string && data.issuedBy.size() <= 100
+        && data.takenBy is string && data.takenBy.size() <= 100
+        && data.suratJalanEvidenceId is string && data.suratJalanEvidenceId.size() <= 128
+        && data.suratJalanFileName is string && data.suratJalanFileName.size() <= 160
+        && data.strukEvidenceId is string && data.strukEvidenceId.size() <= 128
+        && data.strukFileName is string && data.strukFileName.size() <= 160
+        && data.notes is string && data.notes.size() <= 300
+        && (!('ownershipType' in data) || data.ownershipType in ['own', 'consignment'])
+        && (!('partnerCompany' in data) || (data.partnerCompany is string && data.partnerCompany.size() <= 120))
+        && (
+          data.movementType != 'in' || (
+            isValidId(data.suratJalanEvidenceId) &&
+            isValidId(data.strukEvidenceId) &&
+            data.suratJalanFileName.size() >= 1 &&
+            data.strukFileName.size() >= 1
+          )
+        )
+        && (
+          data.movementType != 'out' || (
+            data.referenceNumber.size() >= 3 &&
+            data.issuedBy.size() >= 2 &&
+            data.takenBy.size() >= 2
+          )
+        )
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryEvidence(data) {
+      return data.keys().hasAll([
+          'movementId', 'docKind', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'movementId', 'docKind', 'fileName', 'mimeType', 'sizeBytes', 'dataUrl',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.movementId)
+        && data.docKind in ['surat_jalan', 'struk_pembelian']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && (data.sizeBytes is int || data.sizeBytes is float) && data.sizeBytes >= 1 && data.sizeBytes <= 750000
+        && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 900000
+        && data.dataUrl.matches('^data:(image/(jpeg|png|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$')
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashCategory(data) {
+      return data.keys().hasAll(['name', 'txType', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'txType', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.txType in ['inflow', 'outflow']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules (Strict Admin = Full CRUD, User = View + Input Only)
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isBootstrappedAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isBootstrappedAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'updatedAt']);
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    match /access_roles/{roleId} {
+      allow get: if isSignedIn() && isValidId(roleId) && (
+        isAdmin() || (('email' in request.auth.token) && roleId == myAccessKey())
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(roleId)
+        && isValidAccessRole(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(roleId)
+        && isValidAccessRole(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(roleId);
+    }
+
+    match /service_plans/{planId} {
+      allow get: if isWorkspaceMember() && isValidId(planId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(planId)
+        && isValidServicePlan(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(planId)
+        && isValidServicePlan(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(planId);
+    }
+
+    match /customers/{customerId} {
+      allow get: if isWorkspaceMember() && isValidId(customerId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/service_plans/$(incoming().planId)) ||
+          existsAfter(/databases/$(database)/documents/service_plans/$(incoming().planId))
+        );
+      allow update: if isAdmin()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(customerId);
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isWorkspaceMember() && isValidId(invoiceId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/customers/$(incoming().customerId)) ||
+          existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId))
+        );
+      allow update: if isAdmin()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(invoiceId);
+    }
+
+    match /installations/{installId} {
+      allow get: if isWorkspaceMember() && isValidId(installId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(installId)
+        && isValidInstallation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/service_plans/$(incoming().planId)) ||
+          existsAfter(/databases/$(database)/documents/service_plans/$(incoming().planId))
+        );
+      allow update: if isAdmin()
+        && isValidId(installId)
+        && isValidInstallation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(installId);
+    }
+
+    match /wa_logs/{logId} {
+      allow get: if isWorkspaceMember() && isValidId(logId);
+      allow list: if isWorkspaceMember();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidWaLog(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          exists(/databases/$(database)/documents/invoices/$(incoming().invoiceId)) ||
+          existsAfter(/databases/$(database)/documents/invoices/$(incoming().invoiceId))
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /integration_config/{configId} {
+      allow get: if isWorkspaceMember() && isValidId(configId);
+      allow list: if isWorkspaceMember();
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && isValidIntegrationConfig(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && isValidIntegrationConfig(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    match /operational_transactions/{txId} {
+      allow get: if isWorkspaceMember() && isValidId(txId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(txId)
+        && isValidOperationalTransaction(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(txId)
+        && isValidOperationalTransaction(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(txId);
+    }
+
+    match /transaction_evidences/{evidenceId} {
+      allow get: if isWorkspaceMember() && isValidId(evidenceId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(evidenceId)
+        && isValidTransactionEvidence(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/operational_transactions/$(incoming().transactionId)) ||
+          existsAfter(/databases/$(database)/documents/operational_transactions/$(incoming().transactionId))
+        );
+      allow update: if isAdmin()
+        && isValidId(evidenceId)
+        && isValidTransactionEvidence(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().transactionId == existing().transactionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(evidenceId);
+    }
+
+    match /cash_categories/{categoryId} {
+      allow get: if isWorkspaceMember() && isValidId(categoryId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(categoryId)
+        && isValidCashCategory(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(categoryId)
+        && isValidCashCategory(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /inventory_items/{itemId} {
+      allow get: if isWorkspaceMember() && isValidId(itemId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentStock', 'totalIn', 'totalOut', 'lastMovementDate', 'lastMovementId', 'updatedAt'
+            ]) &&
+            isValidId(incoming().lastMovementId) &&
+            existsAfter(/databases/$(database)/documents/inventory_movements/$(incoming().lastMovementId))
+          )
+        );
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /inventory_movements/{movementId} {
+      allow get: if isWorkspaceMember() && isValidId(movementId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(movementId)
+        && isValidInventoryMovement(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/inventory_items/$(incoming().itemId)) ||
+          existsAfter(/databases/$(database)/documents/inventory_items/$(incoming().itemId))
+        )
+        && (
+          incoming().movementType != 'in' || (
+            existsAfter(/databases/$(database)/documents/inventory_evidences/$(incoming().suratJalanEvidenceId)) &&
+            existsAfter(/databases/$(database)/documents/inventory_evidences/$(incoming().strukEvidenceId))
+          )
+        );
+      allow update: if isAdmin()
+        && isValidId(movementId)
+        && isValidInventoryMovement(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().itemId == existing().itemId
+        && incoming().movementType == existing().movementType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(movementId);
+    }
+
+    match /inventory_evidences/{evidenceId} {
+      allow get: if isWorkspaceMember() && isValidId(evidenceId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(evidenceId)
+        && isValidInventoryEvidence(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/inventory_movements/$(incoming().movementId)) ||
+          existsAfter(/databases/$(database)/documents/inventory_movements/$(incoming().movementId))
+        );
+      allow update: if isAdmin()
+        && isValidId(evidenceId)
+        && isValidInventoryEvidence(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().movementId == existing().movementId
+        && incoming().docKind == existing().docKind
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(evidenceId);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "NetPulse NOC — Manajemen RT/RW Net & Mini ISP",
+  "description": "Platform NOC RT/RW Net untuk monitoring keuangan real-time, pemantauan bandwidth MikroTik RouterOS v7, cetak & kirim invoice WhatsApp otomatis, serta analitik pelanggan dan jadwal pemasangan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
