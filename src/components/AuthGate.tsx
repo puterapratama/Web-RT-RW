@@ -163,24 +163,41 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               <div className="w-10 h-10 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center justify-center">
                 <Database className="w-5 h-5" />
               </div>
-              <div>
-                <h2 className="text-lg font-display font-semibold text-white">
-                  Jalankan Skema SQL Supabase
-                </h2>
-                <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">
-                  Koneksi Supabase sudah terhubung, tetapi tabel belum dibuat. Buka{' '}
-                  <strong className="text-slate-200">Supabase Dashboard → SQL Editor</strong>,
-                  lalu jalankan isi file{' '}
-                  <span className="font-mono text-cyan-300">supabase/schema.sql</span>.
-                </p>
-              </div>
+              {status?.configError ? (
+                <div>
+                  <h2 className="text-lg font-display font-semibold text-white">
+                    Periksa Koneksi &amp; Kunci Supabase
+                  </h2>
+                  <p className="mt-1.5 text-xs text-red-300 leading-relaxed">
+                    {status.configError}
+                  </p>
+                  <p className="mt-2 text-xs text-slate-400 leading-relaxed">
+                    Pastikan <span className="font-mono text-cyan-300">SUPABASE_URL</span> adalah
+                    Project URL (<span className="font-mono">https://xxxx.supabase.co</span>) dan{' '}
+                    <span className="font-mono text-cyan-300">SUPABASE_SERVICE_ROLE_KEY</span>{' '}
+                    memakai kunci rahasia <strong className="text-slate-200">service_role</strong>.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <h2 className="text-lg font-display font-semibold text-white">
+                    Jalankan Skema SQL Supabase
+                  </h2>
+                  <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">
+                    Koneksi Supabase sudah terhubung, tetapi tabel belum dibuat. Buka{' '}
+                    <strong className="text-slate-200">Supabase Dashboard → SQL Editor</strong>,
+                    lalu jalankan isi file{' '}
+                    <span className="font-mono text-cyan-300">supabase/schema.sql</span>.
+                  </p>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void loadStatus()}
                 className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Saya Sudah Jalankan SQL — Cek Lagi</span>
+                <span>Cek Koneksi Ulang</span>
               </button>
             </div>
           ) : (

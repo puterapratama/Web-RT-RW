@@ -111,6 +111,7 @@ export async function getAuthStatus(): Promise<{
   hasAdmin: boolean;
   passcodeConfigured: boolean;
   schemaReady: boolean;
+  configError?: string;
 }> {
   const passcodeConfigured = Boolean((process.env.ADMIN_PASSCODE || '').trim());
   if (!isSupabaseConfigured()) {
@@ -124,25 +125,35 @@ export async function getAuthStatus(): Promise<{
 
   try {
     const supabase = getSupabaseAdmin();
-    const { count, error } = await supabase
+    const { data, error } = await supabase
       .from('app_members')
-      .select('id', { count: 'exact', head: true })
+      .select('id')
       .eq('role', 'admin')
-      .eq('is_active', true);
+      .eq('is_active', true)
+      .limit(1);
 
     if (error) {
-      console.error('Supabase schema check failed:', error.message);
+      console.error('Supabase schema check failed:', error.code, error.message);
+      const msg = String(error.message || '');
+      const isMissingTable =
+        error.code === 'PGRST205' ||
+        error.code === '42P01' ||
+        msg.toLowerCase().includes('could not find the table') ||
+        msg.toLowerCase().includes('does not exist');
       return {
         supabaseConfigured: true,
         hasAdmin: false,
         passcodeConfigured,
         schemaReady: false,
+        configError: isMissingTable
+          ? undefined
+          : `Gagal terhubung ke Supabase (${error.code || 'ERR'}: ${msg || 'Periksa SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY'}).`,
       };
     }
 
     return {
       supabaseConfigured: true,
-      hasAdmin: (count || 0) > 0,
+      hasAdmin: Array.isArray(data) && data.length > 0,
       passcodeConfigured,
       schemaReady: true,
     };
@@ -153,6 +164,7 @@ export async function getAuthStatus(): Promise<{
       hasAdmin: false,
       passcodeConfigured,
       schemaReady: false,
+      configError: err instanceof Error ? err.message : 'Gagal menghubungi server Supabase.',
     };
   }
 }
@@ -196,8 +208,12 @@ export async function loginMember(payload: {
         .maybeSingle();
 
       if (existingErr) {
-        console.error('Primary admin lookup error:', existingErr);
-        throw new Error('Tabel database Supabase belum siap. Jalankan supabase/schema.sql terlebih dahulu.');
+        console.error('Primary admin lookup error:', existingErr.code, existingErr.message);
+        const msg = String(existingErr.message || '');
+        if (existingErr.code === 'PGRST205' || existingErr.code === '42P01' || msg.includes('app_members')) {
+          throw new Error('Tabel database Supabase belum siap. Jalankan seluruh isi file supabase/schema.sql di Supabase SQL Editor.');
+        }
+        throw new Error(`Koneksi Supabase gagal saat memeriksa Admin Utama (${existingErr.code || 'ERR'}: ${msg}).`);
       }
 
       if (existing) {
@@ -207,13 +223,15 @@ export async function loginMember(payload: {
           return { token, member: mapMemberRow(row) };
         }
       } else {
-        const { count: adminCount } = await supabase
+        const { data: existingAdmins } = await supabase
           .from('app_members')
-          .select('id', { count: 'exact', head: true })
-          .eq('role', 'admin');
+          .select('id')
+          .eq('role', 'admin')
+          .limit(1);
 
         const canProvisionPrimary =
-          (envAdminEmail && cleanEmail === envAdminEmail) || (!envAdminEmail && (adminCount || 0) === 0);
+          (envAdminEmail && cleanEmail === envAdminEmail) ||
+          (!envAdminEmail && (!existingAdmins || existingAdmins.length === 0));
 
         if (canProvisionPrimary) {
           const id = makeSafeId('mbr');
@@ -234,7 +252,14 @@ export async function loginMember(payload: {
             .select()
             .single();
 
-          if (!insErr && inserted) {
+          if (insErr) {
+            console.error('Primary admin insert error:', insErr.code, insErr.message);
+            throw new Error(
+              `Gagal menyimpan akun Admin Utama ke Supabase (${insErr.code || 'ERR'}: ${insErr.message}). Pastikan SUPABASE_SERVICE_ROLE_KEY memakai secret service_role key.`
+            );
+          }
+
+          if (inserted) {
             const member = mapMemberRow(inserted as MemberRow);
             const token = await createSessionForMember(member.id);
             return { token, member };
@@ -251,16 +276,21 @@ export async function loginMember(payload: {
     .maybeSingle();
 
   if (findErr) {
-    console.error('Member lookup error:', findErr);
-    throw new Error('Gagal memeriksa akun pada database.');
+    console.error('Member lookup error:', findErr.code, findErr.message);
+    const msg = String(findErr.message || '');
+    if (findErr.code === 'PGRST205' || findErr.code === '42P01' || msg.includes('app_members')) {
+      throw new Error('Tabel database Supabase belum siap. Jalankan seluruh isi file supabase/schema.sql di Supabase SQL Editor.');
+    }
+    throw new Error(`Gagal memeriksa akun pada database (${findErr.code || 'ERR'}: ${msg}).`);
   }
 
   if (!memberData) {
-    const { count: adminCount } = await supabase
+    const { data: existingAdmins } = await supabase
       .from('app_members')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'admin');
-    if ((adminCount || 0) === 0 && !envPasscode) {
+      .select('id')
+      .eq('role', 'admin')
+      .limit(1);
+    if ((!existingAdmins || existingAdmins.length === 0) && !envPasscode) {
       throw new Error(
         'Akun Admin Utama belum dikonfigurasi pada server. Atur ADMIN_EMAIL dan ADMIN_PASSCODE di Environment Variables Vercel.'
       );

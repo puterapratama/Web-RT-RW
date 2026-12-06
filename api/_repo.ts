@@ -1054,8 +1054,9 @@ export async function recordInventoryOutboundRow(
   const ym = movementDate.slice(0, 7).replace('-', '');
   const { count } = await supabase
     .from('inventory_movements')
-    .select('id', { count: 'exact', head: true })
-    .eq('movement_type', 'out');
+    .select('id', { count: 'exact' })
+    .eq('movement_type', 'out')
+    .limit(1);
 
   const seq = String((count || 0) + 1).padStart(3, '0');
   const suffix = String(Date.now()).slice(-3);
@@ -1116,10 +1117,11 @@ export async function recordInventoryOutboundRow(
 
 export async function seedInitialIspRows(member: AuthenticatedMember): Promise<void> {
   const supabase = getSupabaseAdmin();
-  const { count } = await supabase
+  const { data: existingCustomers } = await supabase
     .from('customers')
-    .select('id', { count: 'exact', head: true });
-  if ((count || 0) > 0) return;
+    .select('id')
+    .limit(1);
+  if (existingCustomers && existingCustomers.length > 0) return;
 
   const p1 = makeSafeId('plan');
   const p2 = makeSafeId('plan');
@@ -1281,10 +1283,11 @@ export async function seedInitialIspRows(member: AuthenticatedMember): Promise<v
 
 export async function seedOperationalSampleRows(member: AuthenticatedMember): Promise<void> {
   const supabase = getSupabaseAdmin();
-  const { count } = await supabase
+  const { data: existingTx } = await supabase
     .from('operational_transactions')
-    .select('id', { count: 'exact', head: true });
-  if ((count || 0) > 0) return;
+    .select('id')
+    .limit(1);
+  if (existingTx && existingTx.length > 0) return;
 
   const today = getTodayIso();
   await supabase.from('operational_transactions').insert([
@@ -1329,10 +1332,11 @@ export async function seedOperationalSampleRows(member: AuthenticatedMember): Pr
 
 export async function seedInventorySampleRows(member: AuthenticatedMember): Promise<void> {
   const supabase = getSupabaseAdmin();
-  const { count } = await supabase
+  const { data: existingItems } = await supabase
     .from('inventory_items')
-    .select('id', { count: 'exact', head: true });
-  if ((count || 0) > 0) return;
+    .select('id')
+    .limit(1);
+  if (existingItems && existingItems.length > 0) return;
 
   const today = getTodayIso();
   const ym = getCurrentPeriod().replace('-', '');

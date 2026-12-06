@@ -100,6 +100,7 @@ export interface AuthStatusResponse {
   hasAdmin: boolean;
   passcodeConfigured: boolean;
   schemaReady: boolean;
+  configError?: string;
 }
 
 export interface WorkspacePayload {
