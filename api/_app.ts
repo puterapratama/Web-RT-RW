@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import type { Express, Request, Response } from 'express';
 import {
@@ -244,6 +245,26 @@ function sendError(res: Response, err: unknown, fallback = 'Terjadi kesalahan pa
   res.status(400).json({ error: message });
 }
 
+function generateAutoPppoeUsername(fullName: string): string {
+  const slug = fullName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 28);
+  const suffix = crypto.randomBytes(2).toString('hex');
+  return `${slug || 'pelanggan'}.${suffix}`;
+}
+
+function generateAutoPppoePassword(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
 export function createApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '6mb' }));
@@ -449,10 +470,14 @@ export function createApiApp(): Express {
     if (!admin) return;
     try {
       const body = (req.body || {}) as Record<string, unknown>;
-      const id = await createCustomerRow(admin, body);
+      const pppoeUser =
+        String(body.pppoeUser || '').trim() ||
+        generateAutoPppoeUsername(String(body.fullName || ''));
+      const pppoePassword =
+        String(body.pppoePassword || '').trim() || generateAutoPppoePassword();
+      const id = await createCustomerRow(admin, { ...body, pppoeUser });
 
       let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
-      const pppoeUser = String(body.pppoeUser || '').trim();
       if (body.syncToMikrotik !== false && pppoeUser) {
         const supabase = getSupabaseAdmin();
         const { data: planRow } = await supabase
@@ -464,7 +489,7 @@ export function createApiApp(): Express {
           String(body.mikrotikProfile || planRow?.mikrotik_profile || 'default').trim() || 'default';
         mikrotikSync = await syncCustomerToMikrotikSecret({
           pppoeUser,
-          password: body.pppoePassword ? String(body.pppoePassword) : undefined,
+          password: pppoePassword,
           profile,
           ipAddress: body.ipAddress ? String(body.ipAddress) : undefined,
           disabled: String(body.status || 'active') !== 'active',
@@ -472,7 +497,7 @@ export function createApiApp(): Express {
         });
       }
 
-      res.json({ id, mikrotikSync });
+      res.json({ id, pppoeUser, mikrotikSync });
     } catch (err) {
       sendError(res, err);
     }
@@ -696,12 +721,33 @@ export function createApiApp(): Express {
     const admin = await requireSectionAccess(req, res, 'analytics', 'crud');
     if (!admin) return;
     try {
+      const pppoeUser = String(req.body?.pppoeUser || '').trim();
+      const ipAddress = String(req.body?.ipAddress || '').trim();
+      const planId = String(req.body?.planId || '');
       const custId = await completeInstallationRow(admin, String(req.params.id), {
-        planId: String(req.body?.planId || ''),
-        pppoeUser: String(req.body?.pppoeUser || ''),
-        ipAddress: String(req.body?.ipAddress || ''),
+        planId,
+        pppoeUser,
+        ipAddress,
         dueDay: Number(req.body?.dueDay || 10),
       });
+
+      if (pppoeUser) {
+        const supabase = getSupabaseAdmin();
+        const { data: planRow } = await supabase
+          .from('service_plans')
+          .select('mikrotik_profile')
+          .eq('id', planId)
+          .maybeSingle();
+        await syncCustomerToMikrotikSecret({
+          pppoeUser,
+          password: generateAutoPppoePassword(),
+          profile: String(planRow?.mikrotik_profile || 'default'),
+          ipAddress: ipAddress || undefined,
+          disabled: false,
+          comment: `Aktivasi instalasi ${custId}`,
+        });
+      }
+
       res.json({ customerId: custId });
     } catch (err) {
       sendError(res, err);
@@ -1595,10 +1641,28 @@ export function createApiApp(): Express {
       return;
     }
 
+    // Load server-stored integration config as fallback so masked client credentials still work
+    const supabase = getSupabaseAdmin();
+    const { data: cfgRow } = await supabase
+      .from('integration_config')
+      .select('wa_provider, wa_endpoint, wa_api_key')
+      .neq('id', 'cfg_rbac_meta')
+      .limit(1)
+      .maybeSingle();
+
+    const effectiveProvider =
+      provider ||
+      ((cfgRow?.wa_provider as 'fonnte' | 'wablas' | 'custom_webhook' | 'wa_me_only') || 'wa_me_only');
+    const effectiveEndpoint =
+      effectiveProvider === 'wa_me_only'
+        ? ''
+        : (endpoint || String(cfgRow?.wa_endpoint || '')).trim();
+    const effectiveApiKey = (apiKey || String(cfgRow?.wa_api_key || '')).trim();
+
     const normalized = normalizePhone(phone);
     const waMeUrl = `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
 
-    if (!provider || provider === 'wa_me_only' || !endpoint) {
+    if (effectiveProvider === 'wa_me_only' || !effectiveEndpoint) {
       res.json({
         ok: true,
         method: 'wa_me',
@@ -1608,7 +1672,7 @@ export function createApiApp(): Express {
       return;
     }
 
-    const safeEndpoint = validateGatewayEndpoint(endpoint);
+    const safeEndpoint = validateGatewayEndpoint(effectiveEndpoint);
     if (!safeEndpoint) {
       res.json({
         ok: false,
@@ -1625,14 +1689,14 @@ export function createApiApp(): Express {
       };
       let bodyPayload: Record<string, unknown> = {};
 
-      if (provider === 'fonnte') {
-        if (apiKey) headers.Authorization = apiKey;
+      if (effectiveProvider === 'fonnte') {
+        if (effectiveApiKey) headers.Authorization = effectiveApiKey;
         bodyPayload = { target: normalized, message, countryCode: '62' };
-      } else if (provider === 'wablas') {
-        if (apiKey) headers.Authorization = apiKey;
+      } else if (effectiveProvider === 'wablas') {
+        if (effectiveApiKey) headers.Authorization = effectiveApiKey;
         bodyPayload = { phone: normalized, message };
       } else {
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+        if (effectiveApiKey) headers.Authorization = `Bearer ${effectiveApiKey}`;
         bodyPayload = { phone: normalized, message, invoiceNumber };
       }
 
@@ -1661,7 +1725,7 @@ export function createApiApp(): Express {
         ok: true,
         method: 'gateway_api',
         waMeUrl,
-        detail: `Terkirim via ${provider} (HTTP ${gwResponse.status}).`,
+        detail: `Terkirim via ${effectiveProvider} (HTTP ${gwResponse.status}).`,
       });
     } catch (err) {
       res.json({

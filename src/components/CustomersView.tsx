@@ -3,9 +3,12 @@ import {
   Ban,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Layers,
   Plus,
   Power,
+  RefreshCw,
   Search,
   Trash2,
   Wifi,
@@ -116,6 +119,8 @@ export function CustomersView({
   const [odpCode, setOdpCode] = useState('ODP-RW01-01');
   const [pppoeUser, setPppoeUser] = useState('');
   const [pppoePassword, setPppoePassword] = useState('');
+  const [autoPppoe, setAutoPppoe] = useState(true);
+  const [showPppoePassword, setShowPppoePassword] = useState(false);
   const [ipAddress, setIpAddress] = useState('10.20.1.50');
   const [planId, setPlanId] = useState(plans[0]?.id || '');
   const [dueDay, setDueDay] = useState(10);
@@ -163,6 +168,30 @@ export function CustomersView({
     return { total: customers.length, active, suspended, terminated, online };
   }, [customers, telemetry]);
 
+  function buildAutoPppoeUsername(name: string): string {
+    const base = name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '.')
+      .replace(/^\.+|\.+$/g, '')
+      .slice(0, 24);
+    const stem = base || `pelanggan.${customers.length + 1}`;
+    const taken = new Set(customers.map((c) => c.pppoeUser.toLowerCase()));
+    if (!taken.has(stem)) return stem;
+    let idx = 2;
+    while (taken.has(`${stem}.${idx}`)) {
+      idx += 1;
+    }
+    return `${stem}.${idx}`;
+  }
+
+  function buildAutoPppoePassword(): string {
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = new Uint8Array(8);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  }
+
   function openNewCustomerModal() {
     if (!isAdmin) return;
     setEditingCustomer(null);
@@ -170,8 +199,10 @@ export function CustomersView({
     setPhone('628');
     setAddress('');
     setOdpCode('ODP-RW01-01');
+    setAutoPppoe(true);
+    setShowPppoePassword(true);
     setPppoeUser('');
-    setPppoePassword('');
+    setPppoePassword(buildAutoPppoePassword());
     setIpAddress(`10.20.1.${20 + customers.length}`);
     setPlanId(plans[0]?.id || '');
     setDueDay(10);
@@ -186,6 +217,8 @@ export function CustomersView({
     setPhone(cust.phone);
     setAddress(cust.address);
     setOdpCode(cust.odpCode);
+    setAutoPppoe(false);
+    setShowPppoePassword(false);
     setPppoeUser(cust.pppoeUser);
     setPppoePassword('');
     setIpAddress(cust.ipAddress);
@@ -204,6 +237,11 @@ export function CustomersView({
       return;
     }
 
+    const finalPppoeUser =
+      pppoeUser.trim() || buildAutoPppoeUsername(fullName);
+    const finalPppoePassword =
+      pppoePassword.trim() || (!editingCustomer ? buildAutoPppoePassword() : '');
+
     setBusyAction('save-customer');
     try {
       if (editingCustomer) {
@@ -212,13 +250,13 @@ export function CustomersView({
           phone,
           address,
           odpCode,
-          pppoeUser,
+          pppoeUser: finalPppoeUser,
           ipAddress,
           planId: chosenPlan.id,
           planName: chosenPlan.name,
           monthlyFee: chosenPlan.priceIdr,
           dueDay,
-          pppoePassword: pppoePassword || undefined,
+          pppoePassword: finalPppoePassword || undefined,
           syncToMikrotik: syncCustToMikrotik,
         });
         setActionNotice(
@@ -230,7 +268,7 @@ export function CustomersView({
           phone,
           address,
           odpCode,
-          pppoeUser,
+          pppoeUser: finalPppoeUser,
           ipAddress,
           planId: chosenPlan.id,
           planName: chosenPlan.name,
@@ -238,12 +276,12 @@ export function CustomersView({
           dueDay,
           status: 'active',
           joinedDate: getTodayIso(),
-          pppoePassword: pppoePassword || undefined,
+          pppoePassword: finalPppoePassword,
           mikrotikProfile: chosenPlan.mikrotikProfile,
           syncToMikrotik: syncCustToMikrotik,
         });
         setActionNotice(
-          `Pelanggan baru ${fullName} ditambahkan.${sync ? ` (${sync.detail})` : ''}`
+          `Pelanggan baru ${fullName} ditambahkan (PPPoE: ${finalPppoeUser} / Password: ${finalPppoePassword}).${sync ? ` ${sync.detail}` : ''}`
         );
       }
       setShowAddModal(false);
@@ -807,7 +845,13 @@ export function CustomersView({
                 <input
                   required
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setFullName(nextName);
+                    if (!editingCustomer && autoPppoe) {
+                      setPppoeUser(nextName.trim() ? buildAutoPppoeUsername(nextName) : '');
+                    }
+                  }}
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 focus:border-cyan-500 focus:outline-none"
                 />
               </label>
@@ -838,28 +882,76 @@ export function CustomersView({
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 focus:border-cyan-500 focus:outline-none"
                 />
               </label>
+
+              {!editingCustomer && (
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoPppoe}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAutoPppoe(checked);
+                        if (checked) {
+                          setPppoeUser(fullName.trim() ? buildAutoPppoeUsername(fullName) : '');
+                          if (!pppoePassword) setPppoePassword(buildAutoPppoePassword());
+                        }
+                      }}
+                      className="rounded border-slate-700 accent-cyan-500"
+                    />
+                    <span>Buat Username &amp; Password PPPoE otomatis</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoPppoe(true);
+                      setPppoeUser(buildAutoPppoeUsername(fullName));
+                      setPppoePassword(buildAutoPppoePassword());
+                      setShowPppoePassword(true);
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-slate-700 hover:border-cyan-500/60 text-cyan-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Acak Ulang</span>
+                  </button>
+                </div>
+              )}
+
               <label className="block">
                 <span className="text-slate-300">Username PPPoE / Queue</span>
                 <input
                   required
                   value={pppoeUser}
-                  onChange={(e) => setPppoeUser(e.target.value)}
-                  placeholder="misal: budi.blokA2"
+                  onChange={(e) => {
+                    setPppoeUser(e.target.value);
+                    if (!editingCustomer) setAutoPppoe(false);
+                  }}
+                  placeholder="misal: budi.santoso"
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
                 />
               </label>
-              <label className="block">
+              <div className="block">
                 <span className="text-slate-300">
-                  Password PPPoE {editingCustomer ? '(Opsional)' : '(Opsional, default 123456)'}
+                  Password PPPoE {editingCustomer ? '(Opsional)' : '(Otomatis / Edit)'}
                 </span>
-                <input
-                  type="password"
-                  value={pppoePassword}
-                  onChange={(e) => setPppoePassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
-                />
-              </label>
+                <div className="relative mt-1">
+                  <input
+                    type={showPppoePassword ? 'text' : 'password'}
+                    value={pppoePassword}
+                    onChange={(e) => setPppoePassword(e.target.value)}
+                    placeholder="Otomatis dibuat"
+                    className="w-full pl-3 pr-9 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPppoePassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    title={showPppoePassword ? 'Sembunyikan password' : 'Lihat password'}
+                  >
+                    {showPppoePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
               <label className="block">
                 <span className="text-slate-300">IP Address Target</span>
                 <input
