@@ -4,7 +4,6 @@ import {
   Cpu,
   Download,
   Edit3,
-  Eye,
   Globe,
   HardDrive,
   Layers,
@@ -450,27 +449,13 @@ export function MikrotikRemoteView({
 
   return (
     <div className="space-y-6">
-      {/* RBAC Notice for Normal User */}
-      {!isAdmin ? (
-        <div className="p-4 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-center gap-3">
-          <Eye className="w-4 h-4 text-amber-400 shrink-0" />
-          <div>
-            <p className="font-semibold">Mode Lihat Saja (Akses User)</p>
-            <p className="text-amber-200/85 mt-0.5">
-              Anda dapat memantau traffic interface, status pelanggan PPPoE online/offline, Simple
-              Queue, dan log MikroTik secara real-time. Penambahan, perubahan, penghapusan (CRUD),
-              isolir, dan kontrol remote MikroTik hanya dapat diakses oleh{' '}
-              <strong className="text-white">Super Admin</strong>.
-            </p>
-          </div>
-        </div>
-      ) : (
+      {isAdmin && (
         <div className="p-4 rounded-xl bg-cyan-950/25 border border-cyan-500/35 text-xs text-cyan-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold text-white">
-                Konsol Remote Cloud MikroTik RouterOS v7 (Akses Super Admin)
+                Konsol Remote Cloud MikroTik RouterOS v7
               </p>
               <p className="text-slate-300 mt-0.5 leading-relaxed">
                 Kelola MikroTik langsung dari browser tanpa perlu satu jaringan LAN atau Winbox.

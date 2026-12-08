@@ -5,6 +5,9 @@ import {
   CalendarClock,
   CheckCircle2,
   Database,
+  Pause,
+  Play,
+  RefreshCw,
   Router,
   Send,
   Users,
@@ -31,6 +34,9 @@ interface OverviewViewProps {
   seeding: boolean;
   isAdmin: boolean;
   canSeed?: boolean;
+  pollingPaused?: boolean;
+  onTogglePolling?: () => void;
+  onRefresh?: () => void;
   onSeedData: () => void;
   onNavigate: (section: NavSection) => void;
   onQuickMarkPaid: (invoiceId: string) => void;
@@ -46,6 +52,9 @@ export function OverviewView({
   seeding,
   isAdmin,
   canSeed = isAdmin,
+  pollingPaused = false,
+  onTogglePolling,
+  onRefresh,
   onSeedData,
   onNavigate,
   onQuickMarkPaid,
@@ -79,7 +88,7 @@ export function OverviewView({
 
   return (
     <div className="space-y-6">
-      {isWorkspaceEmpty && (
+      {isWorkspaceEmpty && canSeed && (
         <div className="p-6 rounded-xl bg-[#0F1623] border border-cyan-500/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-display font-semibold text-white">
@@ -92,26 +101,22 @@ export function OverviewView({
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
-            {canSeed && (
-              <>
-                <button
-                  type="button"
-                  onClick={onSeedData}
-                  disabled={seeding}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                >
-                  <Database className="w-4 h-4" />
-                  <span>{seeding ? 'Memuat Data...' : 'Muat Data Operasional Awal'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('customers')}
-                  className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-200 font-medium text-xs whitespace-nowrap cursor-pointer"
-                >
-                  Tambah Manual
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={onSeedData}
+              disabled={seeding}
+              className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Database className="w-4 h-4" />
+              <span>{seeding ? 'Memuat Data...' : 'Muat Data Operasional Awal'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('customers')}
+              className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-200 font-medium text-xs whitespace-nowrap cursor-pointer"
+            >
+              Tambah Manual
+            </button>
           </div>
         </div>
       )}
@@ -179,11 +184,65 @@ export function OverviewView({
       {/* Main Split: Live Traffic Chart + Overdue WA Queue */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 p-6 rounded-xl bg-[#0F1623] border border-slate-800/90 flex flex-col justify-between">
-          <TrafficSparkChart
-            points={trafficHistory}
-            height={235}
-            title={`Traffic Gateway MikroTik (${telemetry?.routerIdentity || 'Menghubungkan...'})`}
-          />
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+              <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    pollingPaused
+                      ? 'bg-slate-500'
+                      : telemetry?.mode === 'live'
+                      ? 'bg-emerald-400'
+                      : 'bg-cyan-400'
+                  }`}
+                />
+                <span>
+                  {pollingPaused
+                    ? 'Polling Dijeda'
+                    : telemetry?.mode === 'live'
+                    ? 'MikroTik Live'
+                    : 'Simulator Traffic'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {onRefresh && (
+                  <button
+                    type="button"
+                    onClick={onRefresh}
+                    title="Sinkronkan Data Terbaru"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/60 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Refresh</span>
+                  </button>
+                )}
+                {onTogglePolling && (
+                  <button
+                    type="button"
+                    onClick={onTogglePolling}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/60 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    {pollingPaused ? (
+                      <>
+                        <Play className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Lanjutkan</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Jeda Traffic</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+            <TrafficSparkChart
+              points={trafficHistory}
+              height={220}
+              title={`Traffic Gateway MikroTik (${telemetry?.routerIdentity || 'Menghubungkan...'})`}
+            />
+          </div>
           <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
             <div className="flex items-center gap-2">
               <Router className="w-3.5 h-3.5 text-cyan-400" />

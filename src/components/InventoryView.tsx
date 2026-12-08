@@ -1107,7 +1107,7 @@ export function InventoryView({
                   <th className="py-3 px-4 font-medium text-right">Total Keluar</th>
                   <th className="py-3 px-4 font-medium text-right">Stok Tersedia</th>
                   <th className="py-3 px-4 font-medium">Status</th>
-                  <th className="py-3 px-4 font-medium text-right">Aksi Cepat</th>
+                  {isAdmin && <th className="py-3 px-4 font-medium text-right">Aksi Cepat</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80 text-sm">
@@ -1157,8 +1157,8 @@ export function InventoryView({
                             : 'Tersedia'}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {isAdmin ? (
+                      {isAdmin && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -1194,16 +1194,14 @@ export function InventoryView({
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                        ) : (
-                          <span className="text-[11px] text-slate-500">Lihat Saja</span>
-                        )}
-                      </td>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
                 {filteredItems.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
+                    <td colSpan={isAdmin ? 8 : 7} className="py-10 text-center text-xs text-slate-500">
                       {scopedItems.length === 0
                         ? ownershipScope === 'own'
                           ? 'Belum ada master Barang Milik Sendiri. Klik "+ Master Barang" untuk menambahkan.'

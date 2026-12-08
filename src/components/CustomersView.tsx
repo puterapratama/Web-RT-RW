@@ -3,7 +3,6 @@ import {
   Ban,
   Download,
   Edit3,
-  Eye,
   Layers,
   Plus,
   Power,
@@ -434,17 +433,6 @@ export function CustomersView({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {!isAdmin && (
-        <div className="px-4 py-3 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-center gap-2.5">
-          <Eye className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>
-            Mode Lihat Saja (Akses User): Anda dapat memantau daftar pelanggan, paket, dan traffic
-            MikroTik secara langsung. Perubahan data, pembuatan paket, isolir, dan sinkronisasi
-            hanya tersedia untuk Super Admin.
-          </span>
         </div>
       )}
 

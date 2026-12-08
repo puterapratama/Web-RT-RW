@@ -1,10 +1,8 @@
 import {
   CheckCircle2,
   Edit3,
-  Eye,
   KeyRound,
   Layers,
-  Lock,
   MessageSquare,
   Plus,
   Router,
@@ -12,7 +10,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
-  UserCheck,
   Users,
   Wifi,
   X,
@@ -584,27 +581,10 @@ export function SettingsView({
     }
   }
 
-  const myActivePermissions = summarizePermissions(currentUser.permissions);
-
   return (
     <div className="space-y-6 max-w-6xl">
-      {!isSuperAdmin && (
-        <div className="p-4 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-center gap-3">
-          <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-          <div>
-            <p className="font-semibold">
-              Role Anda: {currentUser.roleName}
-            </p>
-            <p className="text-amber-200/80 mt-0.5">
-              {canEditSettings
-                ? 'Anda memiliki izin mengelola pengaturan integrasi ISP/MikroTik/WA. Pengelolaan akun pengguna dan pembuatan role divisi hanya tersedia untuk Super Admin.'
-                : 'Pengelolaan akun, role divisi, dan perubahan konfigurasi sistem hanya tersedia untuk Super Admin.'}
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Section 0: Manajemen Role Divisi & Akun Anggota (Super Admin Only) */}
+      {isSuperAdmin && (
       <div className="p-6 rounded-xl bg-[#0F1623] border border-slate-800/90 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -620,38 +600,33 @@ export function SettingsView({
             </p>
           </div>
 
-          {isSuperAdmin && (
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#070B12] border border-slate-800 text-xs">
-              <button
-                type="button"
-                onClick={() => setRbacTab('members')}
-                className={`px-3 py-1.5 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                  rbacTab === 'members'
-                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Akun Pengguna ({accessRoles.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRbacTab('roles')}
-                className={`px-3 py-1.5 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                  rbacTab === 'roles'
-                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Template Role Divisi ({roleTemplates.length})</span>
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#070B12] border border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setRbacTab('members')}
+              className={`px-3 py-1.5 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                rbacTab === 'members'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Akun Pengguna ({accessRoles.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRbacTab('roles')}
+              className={`px-3 py-1.5 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                rbacTab === 'roles'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Template Role Divisi ({roleTemplates.length})</span>
+            </button>
+          </div>
         </div>
-
-        {isSuperAdmin ? (
-          <>
             {roleNotice && (
               <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1107,36 +1082,8 @@ export function SettingsView({
                 </div>
               </div>
             )}
-          </>
-        ) : (
-          <div className="space-y-3">
-            <div className="p-3.5 rounded-lg bg-[#070B12] border border-slate-800 text-xs text-slate-300 flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>
-                Akun Anda (<span className="font-mono text-white">{currentUser.email}</span>)
-                terdaftar sebagai <strong className="text-cyan-300">{currentUser.roleName}</strong>.
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs">
-              {myActivePermissions.map((p) => (
-                <span
-                  key={p.id}
-                  className={`px-2.5 py-1 rounded-md border inline-flex items-center gap-1.5 ${
-                    p.level === 'crud'
-                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
-                      : 'bg-amber-500/10 border-amber-500/35 text-amber-300'
-                  }`}
-                >
-                  <Eye className="w-3 h-3" />
-                  <span>
-                    {p.label}: {p.level === 'crud' ? 'Kelola Penuh (CRUD)' : 'Lihat Saja'}
-                  </span>
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
+      )}
 
       {/* Edit Member Role & Permissions Modal */}
       {editingMember && (

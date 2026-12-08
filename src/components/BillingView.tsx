@@ -1,7 +1,6 @@
 import {
   CheckCircle2,
   ExternalLink,
-  Eye,
   FilePlus2,
   MessageSquare,
   Printer,
@@ -336,7 +335,7 @@ export function BillingView({
                 : 'Generator Link wa.me + PDF'}
             </p>
           </div>
-          {isAdmin ? (
+          {isAdmin && (
             <button
               type="button"
               onClick={handleBatchOverdueWa}
@@ -352,11 +351,6 @@ export function BillingView({
                   : `Kirim Semua Jatuh Tempo (${summary.overdueCount})`}
               </span>
             </button>
-          ) : (
-            <div className="mt-3 text-[11px] text-amber-300/90 flex items-center gap-1.5">
-              <Eye className="w-3.5 h-3.5 shrink-0" />
-              <span>Mode Lihat Saja (hanya Super Admin dapat kelola tagihan).</span>
-            </div>
           )}
         </div>
       </div>

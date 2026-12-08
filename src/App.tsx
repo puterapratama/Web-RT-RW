@@ -1,24 +1,22 @@
 import {
   Activity,
   BarChart3,
+  ChevronDown,
   CreditCard,
-  Eye,
   LogOut,
   Menu,
   Package,
-  Pause,
-  Play,
   Receipt,
-  RefreshCw,
   Router,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  User,
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AuthGate } from './components/AuthGate';
 import { BillingView } from './components/BillingView';
@@ -106,6 +104,8 @@ export default function App() {
   const [previewRoleId, setPreviewRoleId] = useState<string>('self');
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Supabase synced state
   const [plans, setPlans] = useState<ServicePlan[]>([]);
@@ -165,6 +165,10 @@ export default function App() {
       (item) =>
         effectiveIsSuperAdmin ||
         (effectivePermissions[item.id] && effectivePermissions[item.id] !== 'none')
+    ).map((item) =>
+      item.id === 'settings' && !effectiveIsSuperAdmin
+        ? { ...item, label: 'Pengaturan Integrasi' }
+        : item
     );
   }, [effectiveIsSuperAdmin, effectivePermissions]);
 
@@ -175,6 +179,24 @@ export default function App() {
         effectivePermissions.mikrotik !== 'none' ||
         effectivePermissions.customers !== 'none')
   );
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [accountMenuOpen]);
 
   useEffect(() => {
     if (!currentUser || visibleNavItems.length === 0) return;
@@ -354,102 +376,56 @@ export default function App() {
     }
   }
 
+  const userInitials = (currentUser.displayName || currentUser.email || 'U')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join('');
+
   return (
     <div className="min-h-screen bg-[#070B12] text-slate-100 flex">
       {/* Desktop & Mobile Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#0B111C] border-r border-slate-800/90 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 no-print ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#0B111C] border-r border-slate-800/90 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 no-print ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div>
-          <div className="h-16 px-5 border-b border-slate-800/90 flex items-center justify-between">
-            <div className="flex items-center gap-2.5 text-cyan-400 font-display font-semibold text-base whitespace-nowrap shrink-0">
-              <Router className="w-5 h-5" />
-              <span>NetPulse NOC</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+        <div className="h-16 px-5 border-b border-slate-800/90 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 text-cyan-400 font-display font-semibold text-base whitespace-nowrap shrink-0">
+            <Router className="w-5 h-5" />
+            <span>NetPulse NOC</span>
           </div>
-
-          <nav className="p-3 space-y-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavigate(item.id)}
-                  className={`w-full px-3.5 py-2.5 rounded-lg text-xs font-medium flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
-                    isActive
-                      ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/35'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-[#151E2E]/60 border border-transparent'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-400' : ''}`} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="p-4 border-t border-slate-800/90 space-y-3">
-          <div className="text-xs space-y-1.5">
-            <p className="text-slate-400 truncate">{activeConfig?.ispName || 'NetPulse RT/RW Net'}</p>
-            <p className="font-semibold text-white truncate">{currentUser.displayName}</p>
-            <p className="font-mono text-slate-400 truncate text-[11px]">{currentUser.email}</p>
-            <div className="flex items-center gap-1.5 pt-0.5">
-              {effectiveIsSuperAdmin ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-cyan-300">
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
-                  <span className="truncate">Super Admin (Full Akses)</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 max-w-full">
-                  <Eye className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{effectiveRoleName}</span>
-                </span>
-              )}
-            </div>
-          </div>
-
-          {currentUser.isSuperAdmin && (
-            <div className="space-y-1">
-              <label className="block text-[10px] font-medium text-slate-400 uppercase tracking-wide">
-                Simulasi Tampilan Role
-              </label>
-              <select
-                value={previewRoleId}
-                onChange={(e) => setPreviewRoleId(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#070B12] border border-slate-800 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
-              >
-                <option value="self">Mode Super Admin (Full)</option>
-                {roleTemplates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    Preview: {tpl.name}
-                  </option>
-                ))}
-                <option value="viewer">Preview: User (Lihat Saja)</option>
-              </select>
-            </div>
-          )}
-
           <button
             type="button"
-            onClick={() => void handleLogout()}
-            className="w-full py-2 px-3 rounded-lg border border-slate-800 hover:border-red-500/50 text-xs text-slate-300 hover:text-red-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden text-slate-400 hover:text-white cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar Sesi</span>
+            <X className="w-5 h-5" />
           </button>
         </div>
+
+        <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                className={`w-full px-3.5 py-2.5 rounded-lg text-xs font-medium flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/35'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-[#151E2E]/60 border border-transparent'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-400' : ''}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </aside>
 
       {mobileMenuOpen && (
@@ -476,60 +452,97 @@ export default function App() {
               </span>
               <span className="text-slate-600 hidden sm:inline">/</span>
               <h1 className="font-display font-semibold text-white truncate">
-                {visibleNavItems.length > 0 ? currentNav.label : 'Akses Menu Dibatasi'}
+                {visibleNavItems.length > 0 ? currentNav.label : 'Menu Belum Tersedia'}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Top-Right Account Menu */}
+          <div className="relative shrink-0" ref={accountMenuRef}>
             <button
               type="button"
-              onClick={() => void refreshWorkspace(false)}
-              title="Sinkronkan Data Terbaru"
-              className="p-2 rounded-lg border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 cursor-pointer"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              className="flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-xl bg-[#070B12] border border-slate-800 hover:border-cyan-500/50 transition-colors cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <div
+                className={`w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                  effectiveIsSuperAdmin
+                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                    : 'bg-slate-800 text-slate-200 border border-slate-700'
+                }`}
+              >
+                {userInitials || <User className="w-3.5 h-3.5" />}
+              </div>
+              <div className="text-left hidden sm:block max-w-[160px]">
+                <p className="text-xs font-semibold text-white truncate leading-tight">
+                  {currentUser.displayName}
+                </p>
+                <p className="text-[10px] text-slate-400 truncate leading-tight mt-0.5">
+                  {effectiveRoleName}
+                </p>
+              </div>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                  accountMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
             </button>
 
-            {canPollTraffic && (
-              <>
-                <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-300 px-3 py-1.5 rounded-lg bg-[#070B12] border border-slate-800">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      pollingPaused
-                        ? 'bg-slate-500'
-                        : telemetry?.mode === 'live'
-                        ? 'bg-emerald-400'
-                        : 'bg-cyan-400'
-                    }`}
-                  />
-                  <span>
-                    {pollingPaused
-                      ? 'Polling Dijeda'
-                      : telemetry?.mode === 'live'
-                      ? 'MikroTik Live'
-                      : 'Simulator Traffic'}
-                  </span>
+            {accountMenuOpen && (
+              <div className="absolute right-0 mt-2 w-72 rounded-xl bg-[#0F1623] border border-slate-800 shadow-2xl p-3.5 space-y-3 z-50">
+                <div className="space-y-1 pb-2.5 border-b border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-white truncate">
+                      {currentUser.displayName}
+                    </p>
+                    {effectiveIsSuperAdmin && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 shrink-0">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>Super Admin</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-mono text-[11px] text-slate-400 truncate">
+                    {currentUser.email}
+                  </p>
+                  {!effectiveIsSuperAdmin && (
+                    <p className="text-[11px] text-slate-400 truncate">{effectiveRoleName}</p>
+                  )}
                 </div>
+
+                {currentUser.isSuperAdmin && (
+                  <div className="space-y-1.5 pb-2.5 border-b border-slate-800">
+                    <label className="block text-[10px] font-medium text-slate-400 uppercase tracking-wide">
+                      Simulasi Tampilan Role
+                    </label>
+                    <select
+                      value={previewRoleId}
+                      onChange={(e) => setPreviewRoleId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#070B12] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+                    >
+                      <option value="self">Mode Super Admin (Full)</option>
+                      {roleTemplates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          Preview: {tpl.name}
+                        </option>
+                      ))}
+                      <option value="viewer">Preview: User (Lihat Saja)</option>
+                    </select>
+                  </div>
+                )}
 
                 <button
                   type="button"
-                  onClick={() => setPollingPaused((p) => !p)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/60 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    void handleLogout();
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-slate-800 hover:border-red-500/50 hover:bg-red-950/20 text-xs text-slate-300 hover:text-red-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
-                  {pollingPaused ? (
-                    <>
-                      <Play className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Lanjutkan</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Jeda Traffic</span>
-                    </>
-                  )}
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Keluar Sesi</span>
                 </button>
-              </>
+              </div>
             )}
           </div>
         </header>
@@ -549,15 +562,13 @@ export default function App() {
           )}
 
           {visibleNavItems.length === 0 ? (
-            <div className="p-8 rounded-xl bg-[#0F1623] border border-amber-500/40 text-center space-y-3 max-w-lg mx-auto mt-10">
-              <ShieldAlert className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="p-8 rounded-xl bg-[#0F1623] border border-slate-800 text-center space-y-2.5 max-w-md mx-auto mt-10">
+              <ShieldAlert className="w-8 h-8 text-slate-400 mx-auto" />
               <h2 className="text-base font-display font-semibold text-white">
-                Belum Ada Menu Yang Dibuka Untuk Akun Ini
+                Belum Ada Menu Tersedia
               </h2>
               <p className="text-xs text-slate-400">
-                Role <strong className="text-slate-200">{effectiveRoleName}</strong> belum
-                memiliki izin akses ke menu mana pun. Hubungi Super Admin untuk mengatur hak
-                akses menu divisi Anda.
+                Akun ini belum memiliki menu aktif. Silakan hubungi pengelola sistem.
               </p>
             </div>
           ) : (
@@ -573,6 +584,9 @@ export default function App() {
                   seeding={seeding}
                   isAdmin={canCrud('billing')}
                   canSeed={effectiveIsSuperAdmin}
+                  pollingPaused={pollingPaused}
+                  onTogglePolling={() => setPollingPaused((p) => !p)}
+                  onRefresh={() => void refreshWorkspace(false)}
                   onSeedData={handleSeedData}
                   onNavigate={handleNavigate}
                   onQuickMarkPaid={async (invoiceId) => {
