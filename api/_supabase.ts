@@ -39,6 +39,32 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(url && key);
 }
 
+export function detectSupabaseKeyRole(): 'anon_or_publishable' | 'service_or_secret' | 'unknown' {
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');
+  if (!key) return 'unknown';
+  if (key.startsWith('sb_publishable_')) return 'anon_or_publishable';
+  if (key.startsWith('sb_secret_')) return 'service_or_secret';
+  if (key.startsWith('eyJ')) {
+    const parts = key.split('.');
+    if (parts.length >= 2) {
+      try {
+        const decoded = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+          role?: string;
+        };
+        if (decoded.role === 'anon' || decoded.role === 'authenticated') {
+          return 'anon_or_publishable';
+        }
+        if (decoded.role === 'service_role') {
+          return 'service_or_secret';
+        }
+      } catch {
+        return 'unknown';
+      }
+    }
+  }
+  return 'unknown';
+}
+
 export function getSupabaseAdmin(): SupabaseClient {
   const url = normalizeSupabaseUrl(process.env.SUPABASE_URL || '');
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');

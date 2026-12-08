@@ -112,9 +112,9 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             <div className="flex items-start gap-3">
               <ShieldCheck className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-slate-200">Akses Admin &amp; Anggota</p>
+                <p className="text-xs font-semibold text-slate-200">Super Admin &amp; Role Divisi</p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Otomatis mengenali akun Admin Utama &amp; User
+                  Kontrol akses menu fleksibel per divisi
                 </p>
               </div>
             </div>

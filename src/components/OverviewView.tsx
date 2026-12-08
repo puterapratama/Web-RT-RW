@@ -30,6 +30,7 @@ interface OverviewViewProps {
   loadingData: boolean;
   seeding: boolean;
   isAdmin: boolean;
+  canSeed?: boolean;
   onSeedData: () => void;
   onNavigate: (section: NavSection) => void;
   onQuickMarkPaid: (invoiceId: string) => void;
@@ -44,6 +45,7 @@ export function OverviewView({
   loadingData,
   seeding,
   isAdmin,
+  canSeed = isAdmin,
   onSeedData,
   onNavigate,
   onQuickMarkPaid,
@@ -90,24 +92,26 @@ export function OverviewView({
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={onSeedData}
-                disabled={seeding}
-                className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs flex items-center gap-2 whitespace-nowrap cursor-pointer"
-              >
-                <Database className="w-4 h-4" />
-                <span>{seeding ? 'Memuat Data...' : 'Muat Data Operasional Awal'}</span>
-              </button>
+            {canSeed && (
+              <>
+                <button
+                  type="button"
+                  onClick={onSeedData}
+                  disabled={seeding}
+                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <Database className="w-4 h-4" />
+                  <span>{seeding ? 'Memuat Data...' : 'Muat Data Operasional Awal'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('customers')}
+                  className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-200 font-medium text-xs whitespace-nowrap cursor-pointer"
+                >
+                  Tambah Manual
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              onClick={() => onNavigate('customers')}
-              className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-200 font-medium text-xs whitespace-nowrap cursor-pointer"
-            >
-              Tambah Manual
-            </button>
           </div>
         </div>
       )}
@@ -190,14 +194,24 @@ export function OverviewView({
                 <span className="text-amber-400">({telemetry.fallbackReason})</span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('customers')}
-              className="text-cyan-400 hover:text-cyan-300 font-medium inline-flex items-center gap-1 cursor-pointer"
-            >
-              <span>Pantau Bandwidth Pelanggan</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => onNavigate('mikrotik')}
+                className="text-emerald-400 hover:text-emerald-300 font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>Console Remote MikroTik</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('customers')}
+                className="text-cyan-400 hover:text-cyan-300 font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>Pantau Bandwidth Pelanggan</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 

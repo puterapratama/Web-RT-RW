@@ -918,34 +918,36 @@ export function InventoryView({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => openNewItemModal()}
-            className="px-3 py-2 rounded-lg border border-slate-700 hover:border-cyan-500 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Master Barang</span>
-          </button>
-          <button
-            type="button"
-            disabled={scopedItems.length === 0}
-            onClick={() => openInboundModal()}
-            className="px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <ArrowDownLeft className="w-3.5 h-3.5" />
-            <span>Barang Masuk (Wajib SJ &amp; Struk)</span>
-          </button>
-          <button
-            type="button"
-            disabled={scopedItems.every((i) => i.currentStock <= 0)}
-            onClick={() => openOutboundModal()}
-            className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            <span>Barang Keluar (Auto DO)</span>
-          </button>
-        </div>
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openNewItemModal()}
+              className="px-3 py-2 rounded-lg border border-slate-700 hover:border-cyan-500 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Master Barang</span>
+            </button>
+            <button
+              type="button"
+              disabled={scopedItems.length === 0}
+              onClick={() => openInboundModal()}
+              className="px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowDownLeft className="w-3.5 h-3.5" />
+              <span>Barang Masuk (Wajib SJ &amp; Struk)</span>
+            </button>
+            <button
+              type="button"
+              disabled={scopedItems.every((i) => i.currentStock <= 0)}
+              onClick={() => openOutboundModal()}
+              className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowUpRight className="w-3.5 h-3.5" />
+              <span>Barang Keluar (Auto DO)</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {notice && (
@@ -1156,45 +1158,45 @@ export function InventoryView({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openInboundModal(item.id)}
-                            title="Catat Barang Masuk"
-                            className="px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 text-xs font-medium cursor-pointer"
-                          >
-                            + Masuk
-                          </button>
-                          <button
-                            type="button"
-                            disabled={item.currentStock <= 0}
-                            onClick={() => openOutboundModal(item.id)}
-                            title="Keluarkan Barang & Terbitkan Surat DO"
-                            className="px-2.5 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/35 hover:border-cyan-400 disabled:opacity-40 text-cyan-300 text-xs font-medium cursor-pointer"
-                          >
-                            - Keluar
-                          </button>
-                          {isAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditItemModal(item)}
-                                title="Edit Master Barang"
-                                className="p-1.5 rounded-md border border-slate-700 hover:border-cyan-500 text-slate-300 hover:text-cyan-300 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteItem(item.id)}
-                                title="Hapus Master Barang"
-                                className="p-1.5 rounded-md border border-slate-700 hover:border-red-500 text-slate-400 hover:text-red-400 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        {isAdmin ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openInboundModal(item.id)}
+                              title="Catat Barang Masuk"
+                              className="px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 text-xs font-medium cursor-pointer"
+                            >
+                              + Masuk
+                            </button>
+                            <button
+                              type="button"
+                              disabled={item.currentStock <= 0}
+                              onClick={() => openOutboundModal(item.id)}
+                              title="Keluarkan Barang & Terbitkan Surat DO"
+                              className="px-2.5 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/35 hover:border-cyan-400 disabled:opacity-40 text-cyan-300 text-xs font-medium cursor-pointer"
+                            >
+                              - Keluar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditItemModal(item)}
+                              title="Edit Master Barang"
+                              className="p-1.5 rounded-md border border-slate-700 hover:border-cyan-500 text-slate-300 hover:text-cyan-300 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteItem(item.id)}
+                              title="Hapus Master Barang"
+                              className="p-1.5 rounded-md border border-slate-700 hover:border-red-500 text-slate-400 hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Lihat Saja</span>
+                        )}
                       </td>
                     </tr>
                   );

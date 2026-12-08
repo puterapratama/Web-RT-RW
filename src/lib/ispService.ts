@@ -12,14 +12,47 @@ import type {
   InventoryMovement,
   InventoryOwnership,
   Invoice,
+  MenuPermissions,
+  MikrotikRemoteSnapshot,
+  NavSection,
   OperationalTransaction,
   PaymentMethod,
+  PermissionLevel,
+  RoleTemplate,
   ServicePlan,
   TransactionEvidence,
   TransactionEvidenceInput,
   WaDeliveryStatus,
   WebsiteRole,
 } from './ispTypes';
+
+export const MENU_PERMISSION_META: Array<{
+  id: NavSection;
+  label: string;
+  shortDesc: string;
+}> = [
+  { id: 'overview', label: 'Ringkasan NOC', shortDesc: 'Dashboard KPI, ringkasan tagihan, & status jaringan' },
+  { id: 'mikrotik', label: 'Remote MikroTik', shortDesc: 'Console RouterOS, PPPoE, Queue, Profile & Reboot' },
+  { id: 'customers', label: 'Pelanggan & Paket', shortDesc: 'Kelola pelanggan, paket internet, & isolir' },
+  { id: 'billing', label: 'Keuangan & Invoice WA', shortDesc: 'Terbitkan tagihan, pelunasan, WhatsApp & PDF' },
+  { id: 'operations', label: 'Keuangan Operasional', shortDesc: 'Buku kas masuk/keluar operasional & nota' },
+  { id: 'inventory', label: 'Inventory & Stok', shortDesc: 'Gudang milik sendiri, mitra, barang masuk/keluar & DO' },
+  { id: 'analytics', label: 'Analitik & Pemasangan', shortDesc: 'Grafik pendapatan, churn & jadwal teknisi' },
+  { id: 'settings', label: 'Pengaturan Integrasi', shortDesc: 'Identitas ISP, koneksi RouterOS & gateway WA' },
+];
+
+export function buildMenuPermissions(defaultLevel: PermissionLevel = 'none'): MenuPermissions {
+  return {
+    overview: defaultLevel,
+    mikrotik: defaultLevel,
+    customers: defaultLevel,
+    billing: defaultLevel,
+    operations: defaultLevel,
+    inventory: defaultLevel,
+    analytics: defaultLevel,
+    settings: defaultLevel,
+  };
+}
 
 export const DEFAULT_WA_TEMPLATE =
   'Yth. {{nama_pelanggan}}, tagihan internet {{paket}} periode {{periode}} sebesar {{nominal}} jatuh tempo {{jatuh_tempo}}. No. Invoice: {{no_invoice}}. Mohon lakukan pembayaran tepat waktu. Terima kasih - {{nama_isp}}';
@@ -165,7 +198,11 @@ export async function upsertAccessRole(payload: {
   id?: string;
   email: string;
   displayName: string;
-  role: WebsiteRole;
+  role?: WebsiteRole;
+  isSuperAdmin?: boolean;
+  roleId?: string;
+  roleName?: string;
+  permissions?: MenuPermissions;
   isActive: boolean;
   password?: string;
 }): Promise<AccessRole> {
@@ -182,27 +219,82 @@ export async function deleteAccessRole(roleId: string): Promise<void> {
   });
 }
 
-export async function createServicePlan(
-  payload: Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
-): Promise<string> {
-  const res = await apiJson<{ id: string }>('/api/plans', {
+export async function fetchRoleTemplates(): Promise<RoleTemplate[]> {
+  const res = await apiJson<{ roles: RoleTemplate[] }>('/api/roles');
+  return res.roles || [];
+}
+
+export async function upsertRoleTemplate(payload: {
+  id?: string;
+  name: string;
+  description?: string;
+  permissions: MenuPermissions;
+}): Promise<RoleTemplate> {
+  const res = await apiJson<{ role: RoleTemplate }>('/api/roles', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  return res.id;
+  return res.role;
+}
+
+export async function deleteRoleTemplate(roleId: string): Promise<void> {
+  await apiJson<{ ok: boolean }>(`/api/roles/${encodeURIComponent(roleId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface MikrotikSyncResult {
+  ok: boolean;
+  mode: 'live' | 'simulator';
+  detail: string;
+}
+
+export async function createServicePlan(
+  payload: Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & {
+    syncToMikrotik?: boolean;
+  }
+): Promise<{ id: string; mikrotikSync?: MikrotikSyncResult }> {
+  return apiJson<{ id: string; mikrotikSync?: MikrotikSyncResult }>('/api/plans', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateServicePlan(
+  planId: string,
+  payload: Partial<Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> & {
+    syncToMikrotik?: boolean;
+  }
+): Promise<{ ok: boolean; mikrotikSync?: MikrotikSyncResult }> {
+  return apiJson<{ ok: boolean; mikrotikSync?: MikrotikSyncResult }>(
+    `/api/plans/${encodeURIComponent(planId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function deleteServicePlan(planId: string): Promise<void> {
+  await apiJson(`/api/plans/${encodeURIComponent(planId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function createCustomer(
   payload: Omit<
     Customer,
     'id' | 'ownerId' | 'createdAt' | 'updatedAt' | 'terminatedDate' | 'terminationReason'
-  >
-): Promise<string> {
-  const res = await apiJson<{ id: string }>('/api/customers', {
+  > & {
+    pppoePassword?: string;
+    mikrotikProfile?: string;
+    syncToMikrotik?: boolean;
+  }
+): Promise<{ id: string; mikrotikSync?: MikrotikSyncResult }> {
+  return apiJson<{ id: string; mikrotikSync?: MikrotikSyncResult }>('/api/customers', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  return res.id;
 }
 
 export async function updateCustomerProfile(
@@ -221,12 +313,18 @@ export async function updateCustomerProfile(
       | 'monthlyFee'
       | 'dueDay'
     >
-  >
-): Promise<void> {
-  await apiJson(`/api/customers/${encodeURIComponent(customerId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(payload),
-  });
+  > & {
+    pppoePassword?: string;
+    syncToMikrotik?: boolean;
+  }
+): Promise<{ ok: boolean; mikrotikSync?: MikrotikSyncResult }> {
+  return apiJson<{ ok: boolean; mikrotikSync?: MikrotikSyncResult }>(
+    `/api/customers/${encodeURIComponent(customerId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export async function updateCustomerStatus(
@@ -240,8 +338,12 @@ export async function updateCustomerStatus(
   });
 }
 
-export async function deleteCustomerRecord(customerId: string): Promise<void> {
-  await apiJson(`/api/customers/${encodeURIComponent(customerId)}`, {
+export async function deleteCustomerRecord(
+  customerId: string,
+  deleteFromMikrotik = false
+): Promise<void> {
+  const qs = deleteFromMikrotik ? '?deleteFromMikrotik=true' : '';
+  await apiJson(`/api/customers/${encodeURIComponent(customerId)}${qs}`, {
     method: 'DELETE',
   });
 }
@@ -257,6 +359,12 @@ export async function generateMonthlyInvoicesForActiveCustomers(period: string):
 export async function markInvoicePaid(invoiceId: string): Promise<void> {
   await apiJson(`/api/invoices/${encodeURIComponent(invoiceId)}/pay`, {
     method: 'PATCH',
+  });
+}
+
+export async function deleteInvoiceRecord(invoiceId: string): Promise<void> {
+  await apiJson(`/api/invoices/${encodeURIComponent(invoiceId)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -506,3 +614,126 @@ export async function seedOperationalSampleData(): Promise<void> {
 export async function seedInventorySampleData(): Promise<void> {
   await apiJson('/api/seed/inventory', { method: 'POST' });
 }
+
+// ==================== REMOTE MIKROTIK & SYNC ====================
+
+export async function fetchMikrotikRemoteSnapshot(): Promise<MikrotikRemoteSnapshot> {
+  return apiJson<MikrotikRemoteSnapshot>('/api/mikrotik/remote');
+}
+
+export async function syncCustomersFromMikrotik(): Promise<{
+  ok: boolean;
+  importedCount: number;
+  updatedCount: number;
+  createdPlansCount: number;
+}> {
+  return apiJson('/api/mikrotik/sync-customers', {
+    method: 'POST',
+  });
+}
+
+export async function upsertRemotePppSecret(payload: {
+  name: string;
+  password?: string;
+  profile: string;
+  remoteAddress?: string;
+  disabled?: boolean;
+  comment?: string;
+  service?: string;
+}): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/pppoe/upsert', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteRemotePppSecret(id: string): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>(`/api/mikrotik/pppoe/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function kickRemotePppSession(name: string): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/pppoe/kick', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function upsertRemoteQueue(payload: {
+  id?: string;
+  name: string;
+  target: string;
+  maxLimit: string;
+  disabled?: boolean;
+  comment?: string;
+}): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/queues/upsert', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteRemoteQueue(id: string): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>(`/api/mikrotik/queues/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function upsertRemoteProfile(payload: {
+  name: string;
+  uploadMbps: number;
+  downloadMbps: number;
+  localAddress?: string;
+  remoteAddress?: string;
+}): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/profiles/upsert', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteRemoteProfile(id: string): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>(`/api/mikrotik/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function toggleRemoteInterface(
+  id: string,
+  disabled: boolean
+): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/interfaces/toggle', {
+    method: 'POST',
+    body: JSON.stringify({ id, disabled }),
+  });
+}
+
+export async function rebootRemoteMikrotik(): Promise<MikrotikSyncResult> {
+  return apiJson<MikrotikSyncResult>('/api/mikrotik/system/reboot', {
+    method: 'POST',
+    body: JSON.stringify({ confirm: true }),
+  });
+}
+
+export async function testMikrotikConnection(payload: {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  useTls: boolean;
+}): Promise<{
+  ok: boolean;
+  identity?: string;
+  version?: string;
+  boardName?: string;
+  cpuLoad?: number;
+  uptime?: string;
+  error?: string;
+}> {
+  return apiJson('/api/mikrotik/test', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+

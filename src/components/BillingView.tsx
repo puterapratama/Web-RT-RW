@@ -1,11 +1,13 @@
 import {
   CheckCircle2,
   ExternalLink,
+  Eye,
   FilePlus2,
   MessageSquare,
   Printer,
   Search,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -32,6 +34,7 @@ interface BillingViewProps {
   isAdmin: boolean;
   onGenerateInvoices: (period: string) => Promise<number>;
   onMarkPaid: (invoiceId: string) => Promise<void>;
+  onDeleteInvoice: (invoiceId: string) => Promise<void>;
   onRecordWaDispatch: (
     invoice: Invoice,
     params: {
@@ -51,6 +54,7 @@ export function BillingView({
   isAdmin,
   onGenerateInvoices,
   onMarkPaid,
+  onDeleteInvoice,
   onRecordWaDispatch,
 }: BillingViewProps) {
   const [selectedPeriod, setSelectedPeriod] = useState(getCurrentPeriod());
@@ -128,6 +132,7 @@ export function BillingView({
   }
 
   async function handleGenerateMonth() {
+    if (!isAdmin) return;
     setBatchBusy(true);
     try {
       const created = await onGenerateInvoices(selectedPeriod);
@@ -348,9 +353,10 @@ export function BillingView({
               </span>
             </button>
           ) : (
-            <p className="mt-3 text-[11px] text-slate-500">
-              Mode Akses User: lihat tagihan, cetak PDF, &amp; terbitkan tagihan baru.
-            </p>
+            <div className="mt-3 text-[11px] text-amber-300/90 flex items-center gap-1.5">
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>Mode Lihat Saja (hanya Super Admin dapat kelola tagihan).</span>
+            </div>
           )}
         </div>
       </div>
@@ -419,15 +425,17 @@ export function BillingView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleGenerateMonth}
-          disabled={batchBusy}
-          className="px-4 py-2 rounded-lg border border-cyan-500/50 hover:bg-cyan-500/10 text-cyan-300 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-        >
-          <FilePlus2 className="w-4 h-4" />
-          <span>Terbitkan Tagihan {formatPeriodLabel(selectedPeriod)}</span>
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={handleGenerateMonth}
+            disabled={batchBusy}
+            className="px-4 py-2 rounded-lg border border-cyan-500/50 hover:bg-cyan-500/10 text-cyan-300 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <FilePlus2 className="w-4 h-4" />
+            <span>Terbitkan Tagihan {formatPeriodLabel(selectedPeriod)}</span>
+          </button>
+        )}
       </div>
 
       {/* Invoices Table */}
@@ -436,17 +444,19 @@ export function BillingView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-[#0B111C] text-xs text-slate-400">
-                <th className="py-3 px-4 w-10">
-                  <input
-                    type="checkbox"
-                    checked={
-                      filteredInvoices.length > 0 &&
-                      selectedIds.length === filteredInvoices.length
-                    }
-                    onChange={toggleSelectAll}
-                    className="rounded border-slate-700 bg-[#070B12] accent-cyan-500"
-                  />
-                </th>
+                {isAdmin && (
+                  <th className="py-3 px-4 w-10">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filteredInvoices.length > 0 &&
+                        selectedIds.length === filteredInvoices.length
+                      }
+                      onChange={toggleSelectAll}
+                      className="rounded border-slate-700 bg-[#070B12] accent-cyan-500"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4 font-medium">No. Invoice &amp; Pelanggan</th>
                 <th className="py-3 px-4 font-medium">Paket</th>
                 <th className="py-3 px-4 font-medium text-right">Nominal</th>
@@ -460,20 +470,22 @@ export function BillingView({
                 const isChecked = selectedIds.includes(inv.id);
                 return (
                   <tr key={inv.id} className="hover:bg-[#151E2E]/60 transition-colors">
-                    <td className="py-3 px-4">
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() =>
-                          setSelectedIds((prev) =>
-                            prev.includes(inv.id)
-                              ? prev.filter((id) => id !== inv.id)
-                              : [...prev, inv.id]
-                          )
-                        }
-                        className="rounded border-slate-700 bg-[#070B12] accent-cyan-500"
-                      />
-                    </td>
+                    {isAdmin && (
+                      <td className="py-3 px-4">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedIds((prev) =>
+                              prev.includes(inv.id)
+                                ? prev.filter((id) => id !== inv.id)
+                                : [...prev, inv.id]
+                            )
+                          }
+                          className="rounded border-slate-700 bg-[#070B12] accent-cyan-500"
+                        />
+                      </td>
+                    )}
                     <td className="py-3 px-4">
                       <p className="font-mono text-xs text-cyan-400">{inv.invoiceNumber}</p>
                       <p className="font-medium text-slate-100 mt-0.5">{inv.customerName}</p>
@@ -525,20 +537,22 @@ export function BillingView({
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewWaInvoice(inv)}
-                          title="Pratinjau & Kirim WA"
-                          disabled={busyId === inv.id}
-                          className="px-2.5 py-1.5 rounded-md border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                          <span>WA</span>
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewWaInvoice(inv)}
+                            title="Pratinjau & Kirim WA"
+                            disabled={busyId === inv.id}
+                            className="px-2.5 py-1.5 rounded-md border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>WA</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handlePrintInvoicePdf(inv)}
-                          title="Cetak / Simpan PDF Invoice"
+                          title="Lihat / Cetak PDF Invoice"
                           className="p-1.5 rounded-md border border-slate-700 hover:border-slate-500 text-slate-300 hover:text-white cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
@@ -554,6 +568,25 @@ export function BillingView({
                             <span>Lunas</span>
                           </button>
                         )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setBusyId(inv.id);
+                              try {
+                                await onDeleteInvoice(inv.id);
+                                setNotice(`Invoice ${inv.invoiceNumber} dihapus.`);
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            disabled={busyId === inv.id}
+                            title="Hapus Invoice"
+                            className="p-1.5 rounded-md border border-slate-700 hover:border-red-500/60 text-slate-400 hover:text-red-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -561,7 +594,7 @@ export function BillingView({
               })}
               {filteredInvoices.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={isAdmin ? 7 : 6} className="py-10 text-center text-xs text-slate-500">
                     Belum ada data invoice pada periode dan filter ini.
                   </td>
                 </tr>

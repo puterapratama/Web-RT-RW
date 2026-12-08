@@ -6,9 +6,29 @@ CREATE TABLE IF NOT EXISTS app_members (
   email TEXT NOT NULL UNIQUE,
   display_name TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+  is_super_admin BOOLEAN NOT NULL DEFAULT FALSE,
+  role_id TEXT NOT NULL DEFAULT '',
+  role_name TEXT NOT NULL DEFAULT 'User',
+  permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
   password_hash TEXT NOT NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Migrasi aman jika tabel app_members sudah dibuat sebelumnya
+ALTER TABLE app_members ADD COLUMN IF NOT EXISTS is_super_admin BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE app_members ADD COLUMN IF NOT EXISTS role_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_members ADD COLUMN IF NOT EXISTS role_name TEXT NOT NULL DEFAULT 'User';
+ALTER TABLE app_members ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS app_roles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_system BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -229,6 +249,7 @@ CREATE TABLE IF NOT EXISTS inventory_evidences (
 
 -- Aktifkan Row Level Security (RLS) pada semua tabel agar hanya server backend (service_role) yang dapat mengaksesnya
 ALTER TABLE app_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE service_plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
@@ -242,3 +263,8 @@ ALTER TABLE cash_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventory_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventory_movements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventory_evidences ENABLE ROW LEVEL SECURITY;
+
+-- Pastikan role service_role memiliki akses penuh ke schema public dan seluruh tabel
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;

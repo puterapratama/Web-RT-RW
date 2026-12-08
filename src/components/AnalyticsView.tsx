@@ -559,14 +559,16 @@ export function AnalyticsView({
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAddInstall(true)}
-              className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Jadwalkan Pemasangan</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowAddInstall(true)}
+                className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Jadwalkan Pemasangan</span>
+              </button>
+            )}
           </div>
         </div>
 

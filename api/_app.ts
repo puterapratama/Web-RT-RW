@@ -1,18 +1,32 @@
 import express from 'express';
-import http from 'node:http';
-import https from 'node:https';
 import type { Express, Request, Response } from 'express';
 import {
   createOrUpdateMemberByAdmin,
   deleteMemberByAdmin,
+  deleteRoleTemplate,
   deleteSessionToken,
   getAuthStatus,
+  hasSectionAccess,
   listMembers,
+  listRoleTemplates,
   loginMember,
-  requireAdminAuth,
   requireMemberAuth,
+  requireSectionAccess,
+  requireSuperAdminAuth,
+  upsertRoleTemplate,
   verifyBearerMember,
 } from './_auth.ts';
+import {
+  fetchMikrotikRemoteSnapshot,
+  getServerMikrotikConfig,
+  isBlockedInternalTarget,
+  kickActivePppSession,
+  mikrotikHttpCall,
+  syncCustomerToMikrotikSecret,
+  syncPlanToMikrotikProfile,
+  type CustomerSyncInput,
+  type PlanSyncInput,
+} from './_mikrotik.ts';
 import {
   completeInstallationRow,
   createCashCategoryRow,
@@ -24,7 +38,9 @@ import {
   deleteCashCategoryRow,
   deleteCustomerRow,
   deleteInventoryItemRow,
+  deleteInvoiceRow,
   deleteOperationalTxRow,
+  deleteServicePlanRow,
   fetchEvidenceRow,
   fetchWorkspaceData,
   generateMonthlyInvoicesRows,
@@ -36,12 +52,15 @@ import {
   seedInitialIspRows,
   seedInventorySampleRows,
   seedOperationalSampleRows,
+  syncMikrotikCustomersRows,
   updateCustomerRow,
   updateCustomerStatusRow,
   updateInstallationStatusRow,
   updateInventoryItemRow,
   updateOperationalTxRow,
+  updateServicePlanRow,
 } from './_repo.ts';
+import { getSupabaseAdmin } from './_supabase.ts';
 
 export interface MikrotikConfigPayload {
   mikrotikHost?: string;
@@ -74,22 +93,6 @@ export interface SimulatedTrafficRow {
   latencyMs: number;
 }
 
-function isBlockedInternalTarget(rawHost: string): boolean {
-  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return true;
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.startsWith('127.') ||
-    host.startsWith('169.254.') ||
-    host === 'metadata.google.internal'
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function isPrivateNetworkHost(rawHost: string): boolean {
   const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (host.startsWith('10.') || host.startsWith('192.168.')) return true;
@@ -114,105 +117,6 @@ function validateGatewayEndpoint(rawUrl: string): URL | null {
   } catch {
     return null;
   }
-}
-
-function mikrotikHttpCall(options: {
-  host: string;
-  port: number;
-  user: string;
-  password: string;
-  useTls: boolean;
-  method: 'GET' | 'POST' | 'PATCH' | 'PUT';
-  endpoint: string;
-  body?: Record<string, unknown>;
-  timeoutMs?: number;
-}): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
-  return new Promise((resolve) => {
-    const cleanHost = options.host
-      .trim()
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/.*$/, '')
-      .split(':')[0];
-
-    if (isBlockedInternalTarget(cleanHost)) {
-      resolve({
-        ok: false,
-        status: 400,
-        data: null,
-        error: 'Host MikroTik tidak valid atau mengarah ke alamat loopback/internal.',
-      });
-      return;
-    }
-
-    const safePort = Math.min(65535, Math.max(1, Math.trunc(Number(options.port) || 443)));
-    const payload = options.body ? JSON.stringify(options.body) : undefined;
-    const authToken = Buffer.from(`${options.user}:${options.password}`).toString('base64');
-    const transport = options.useTls ? https : http;
-
-    const req = transport.request(
-      {
-        hostname: cleanHost,
-        port: safePort,
-        path: options.endpoint,
-        method: options.method,
-        timeout: options.timeoutMs ?? 4000,
-        rejectUnauthorized: false,
-        headers: {
-          Authorization: `Basic ${authToken}`,
-          'Content-Type': 'application/json',
-          ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
-        },
-      },
-      (res) => {
-        let raw = '';
-        res.on('data', (chunk) => {
-          raw += chunk;
-        });
-        res.on('end', () => {
-          try {
-            const parsed = raw ? JSON.parse(raw) : {};
-            const status = res.statusCode || 500;
-            resolve({
-              ok: status >= 200 && status < 300,
-              status,
-              data: parsed,
-            });
-          } catch {
-            resolve({
-              ok: false,
-              status: res.statusCode || 500,
-              data: raw,
-              error: 'Respons router bukan format JSON yang valid.',
-            });
-          }
-        });
-      }
-    );
-
-    req.on('timeout', () => {
-      req.destroy();
-      resolve({
-        ok: false,
-        status: 504,
-        data: null,
-        error: 'Koneksi ke RouterOS REST API timeout (> 4 detik).',
-      });
-    });
-
-    req.on('error', (err) => {
-      resolve({
-        ok: false,
-        status: 502,
-        data: null,
-        error: err.message || 'Gagal menghubungi host MikroTik.',
-      });
-    });
-
-    if (payload) {
-      req.write(payload);
-    }
-    req.end();
-  });
 }
 
 const simAccumulator = new Map<
@@ -385,9 +289,9 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
-  // Member management (Admin only)
+  // Member & Custom Role management (Super Admin only)
   app.get('/api/members', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSuperAdminAuth(req, res);
     if (!admin) return;
     try {
       const members = await listMembers();
@@ -398,7 +302,7 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/members', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSuperAdminAuth(req, res);
     if (!admin) return;
     try {
       const member = await createOrUpdateMemberByAdmin(admin, {
@@ -406,6 +310,13 @@ export function createApiApp(): Express {
         email: String(req.body?.email || ''),
         displayName: String(req.body?.displayName || ''),
         role: req.body?.role === 'admin' ? 'admin' : 'user',
+        isSuperAdmin: Boolean(req.body?.isSuperAdmin),
+        roleId: req.body?.roleId ? String(req.body.roleId) : undefined,
+        roleName: req.body?.roleName ? String(req.body.roleName) : undefined,
+        permissions:
+          req.body?.permissions && typeof req.body.permissions === 'object'
+            ? (req.body.permissions as Record<string, 'none' | 'view' | 'crud'>)
+            : undefined,
         isActive: req.body?.isActive !== false,
         password: req.body?.password ? String(req.body.password) : undefined,
       });
@@ -416,10 +327,51 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/members/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSuperAdminAuth(req, res);
     if (!admin) return;
     try {
       await deleteMemberByAdmin(admin, String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.get('/api/roles', async (req: Request, res: Response) => {
+    const admin = await requireSuperAdminAuth(req, res);
+    if (!admin) return;
+    try {
+      const roles = await listRoleTemplates();
+      res.json({ roles });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/roles', async (req: Request, res: Response) => {
+    const admin = await requireSuperAdminAuth(req, res);
+    if (!admin) return;
+    try {
+      const role = await upsertRoleTemplate({
+        id: req.body?.id ? String(req.body.id) : undefined,
+        name: String(req.body?.name || ''),
+        description: req.body?.description ? String(req.body.description) : '',
+        permissions:
+          req.body?.permissions && typeof req.body.permissions === 'object'
+            ? (req.body.permissions as Record<string, 'none' | 'view' | 'crud'>)
+            : {},
+      });
+      res.json({ role });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/roles/:id', async (req: Request, res: Response) => {
+    const admin = await requireSuperAdminAuth(req, res);
+    if (!admin) return;
+    try {
+      await deleteRoleTemplate(String(req.params.id));
       res.json({ ok: true });
     } catch (err) {
       sendError(res, err);
@@ -439,83 +391,241 @@ export function createApiApp(): Express {
     }
   });
 
-  // Service plans
+  // Service plans (Customers division CRUD)
   app.post('/api/plans', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
-    if (!member) return;
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
+    if (!admin) return;
     try {
-      const id = await createServicePlanRow(member, req.body || {});
-      res.json({ id });
+      const body = (req.body || {}) as Record<string, unknown>;
+      const id = await createServicePlanRow(admin, body);
+      let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
+      if (body.syncToMikrotik !== false && String(body.mikrotikProfile || '').trim()) {
+        mikrotikSync = await syncPlanToMikrotikProfile({
+          profileName: String(body.mikrotikProfile),
+          downloadMbps: Number(body.downloadMbps) || 20,
+          uploadMbps: Number(body.uploadMbps) || 10,
+        });
+      }
+      res.json({ id, mikrotikSync });
     } catch (err) {
       sendError(res, err);
     }
   });
 
-  // Customers
-  app.post('/api/customers', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
-    if (!member) return;
+  app.patch('/api/plans/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
+    if (!admin) return;
     try {
-      const id = await createCustomerRow(member, req.body || {});
-      res.json({ id });
+      const body = (req.body || {}) as Record<string, unknown>;
+      await updateServicePlanRow(String(req.params.id), body);
+      let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
+      if (body.syncToMikrotik !== false && String(body.mikrotikProfile || '').trim()) {
+        mikrotikSync = await syncPlanToMikrotikProfile({
+          profileName: String(body.mikrotikProfile),
+          downloadMbps: Number(body.downloadMbps) || 20,
+          uploadMbps: Number(body.uploadMbps) || 10,
+        });
+      }
+      res.json({ ok: true, mikrotikSync });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/plans/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
+    if (!admin) return;
+    try {
+      await deleteServicePlanRow(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Customers (Customers division CRUD)
+  app.post('/api/customers', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
+    if (!admin) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const id = await createCustomerRow(admin, body);
+
+      let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
+      const pppoeUser = String(body.pppoeUser || '').trim();
+      if (body.syncToMikrotik !== false && pppoeUser) {
+        const supabase = getSupabaseAdmin();
+        const { data: planRow } = await supabase
+          .from('service_plans')
+          .select('mikrotik_profile')
+          .eq('id', String(body.planId || ''))
+          .maybeSingle();
+        const profile =
+          String(body.mikrotikProfile || planRow?.mikrotik_profile || 'default').trim() || 'default';
+        mikrotikSync = await syncCustomerToMikrotikSecret({
+          pppoeUser,
+          password: body.pppoePassword ? String(body.pppoePassword) : undefined,
+          profile,
+          ipAddress: body.ipAddress ? String(body.ipAddress) : undefined,
+          disabled: String(body.status || 'active') !== 'active',
+          comment: String(body.fullName || pppoeUser),
+        });
+      }
+
+      res.json({ id, mikrotikSync });
     } catch (err) {
       sendError(res, err);
     }
   });
 
   app.patch('/api/customers/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
     if (!admin) return;
     try {
-      await updateCustomerRow(String(req.params.id), req.body || {});
-      res.json({ ok: true });
+      const customerId = String(req.params.id);
+      const body = (req.body || {}) as Record<string, unknown>;
+      await updateCustomerRow(customerId, body);
+
+      let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
+      if (body.syncToMikrotik !== false) {
+        const supabase = getSupabaseAdmin();
+        const { data: cust } = await supabase
+          .from('customers')
+          .select('pppoe_user, ip_address, plan_id, status, full_name')
+          .eq('id', customerId)
+          .maybeSingle();
+        if (cust?.pppoe_user) {
+          const { data: planRow } = await supabase
+            .from('service_plans')
+            .select('mikrotik_profile')
+            .eq('id', String(cust.plan_id || ''))
+            .maybeSingle();
+          mikrotikSync = await syncCustomerToMikrotikSecret({
+            pppoeUser: String(cust.pppoe_user),
+            password: body.pppoePassword ? String(body.pppoePassword) : undefined,
+            profile: String(planRow?.mikrotik_profile || 'default'),
+            ipAddress: String(cust.ip_address || ''),
+            disabled: String(cust.status || 'active') !== 'active',
+            comment: String(cust.full_name || ''),
+          });
+        }
+      }
+
+      res.json({ ok: true, mikrotikSync });
     } catch (err) {
       sendError(res, err);
     }
   });
 
   app.patch('/api/customers/:id/status', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
     if (!admin) return;
     try {
+      const customerId = String(req.params.id);
       const st = String(req.body?.status || 'active');
       if (st !== 'active' && st !== 'suspended' && st !== 'terminated') {
         res.status(400).json({ error: 'Status pelanggan tidak valid.' });
         return;
       }
       await updateCustomerStatusRow(
-        String(req.params.id),
+        customerId,
         st,
         req.body?.reason ? String(req.body.reason) : undefined
       );
-      res.json({ ok: true });
+
+      const supabase = getSupabaseAdmin();
+      const { data: cust } = await supabase
+        .from('customers')
+        .select('pppoe_user, ip_address, plan_id, full_name')
+        .eq('id', customerId)
+        .maybeSingle();
+      let mikrotikSync: { ok: boolean; mode: 'live' | 'simulator'; detail: string } | undefined;
+      if (cust?.pppoe_user) {
+        const { data: planRow } = await supabase
+          .from('service_plans')
+          .select('mikrotik_profile')
+          .eq('id', String(cust.plan_id || ''))
+          .maybeSingle();
+        mikrotikSync = await syncCustomerToMikrotikSecret({
+          pppoeUser: String(cust.pppoe_user),
+          profile: String(planRow?.mikrotik_profile || 'default'),
+          ipAddress: String(cust.ip_address || ''),
+          disabled: st !== 'active',
+          comment: String(cust.full_name || ''),
+        });
+        if (st !== 'active') {
+          await kickActivePppSession(String(cust.pppoe_user));
+        }
+      }
+
+      res.json({ ok: true, mikrotikSync });
     } catch (err) {
       sendError(res, err);
     }
   });
 
   app.delete('/api/customers/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'customers', 'crud');
     if (!admin) return;
     try {
-      await deleteCustomerRow(String(req.params.id));
+      const customerId = String(req.params.id);
+      const supabase = getSupabaseAdmin();
+      const { data: cust } = await supabase
+        .from('customers')
+        .select('pppoe_user')
+        .eq('id', customerId)
+        .maybeSingle();
+
+      await deleteCustomerRow(customerId);
+
+      if (cust?.pppoe_user) {
+        await kickActivePppSession(String(cust.pppoe_user));
+        if (req.query.deleteFromMikrotik === 'true') {
+          const cfg = await getServerMikrotikConfig();
+          if (!cfg.simulatorEnabled && cfg.mikrotikHost && cfg.mikrotikUser) {
+            const base = {
+              host: cfg.mikrotikHost,
+              port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+              user: cfg.mikrotikUser,
+              password: cfg.mikrotikPassword,
+              useTls: cfg.mikrotikUseTls,
+            };
+            const found = await mikrotikHttpCall({
+              ...base,
+              method: 'GET',
+              endpoint: `/rest/ppp/secret?name=${encodeURIComponent(String(cust.pppoe_user))}`,
+            });
+            if (found.ok && Array.isArray(found.data) && found.data.length > 0) {
+              const sid = String((found.data[0] as Record<string, unknown>)['.id'] || '');
+              if (sid) {
+                await mikrotikHttpCall({
+                  ...base,
+                  method: 'DELETE',
+                  endpoint: `/rest/ppp/secret/${encodeURIComponent(sid)}`,
+                });
+              }
+            }
+          }
+        }
+      }
+
       res.json({ ok: true });
     } catch (err) {
       sendError(res, err);
     }
   });
 
-  // Invoices & WA logs
+  // Invoices & WA logs (Billing division CRUD)
   app.post('/api/invoices/generate', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
-    if (!member) return;
+    const admin = await requireSectionAccess(req, res, 'billing', 'crud');
+    if (!admin) return;
     try {
       const period = String(req.body?.period || '');
       if (!/^\d{4}-\d{2}$/.test(period)) {
         res.status(400).json({ error: 'Format periode harus YYYY-MM.' });
         return;
       }
-      const createdCount = await generateMonthlyInvoicesRows(member, period);
+      const createdCount = await generateMonthlyInvoicesRows(admin, period);
       res.json({ createdCount });
     } catch (err) {
       sendError(res, err);
@@ -523,7 +633,7 @@ export function createApiApp(): Express {
   });
 
   app.patch('/api/invoices/:id/pay', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'billing', 'crud');
     if (!admin) return;
     try {
       await markInvoicePaidRow(String(req.params.id));
@@ -533,8 +643,19 @@ export function createApiApp(): Express {
     }
   });
 
+  app.delete('/api/invoices/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'billing', 'crud');
+    if (!admin) return;
+    try {
+      await deleteInvoiceRow(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
   app.post('/api/invoices/:id/wa-dispatch', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'billing', 'crud');
     if (!admin) return;
     try {
       await recordWaDispatchRows(admin, String(req.params.id), req.body || {});
@@ -544,9 +665,9 @@ export function createApiApp(): Express {
     }
   });
 
-  // Installations
+  // Installations (Analytics & Installations division CRUD)
   app.post('/api/installations', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'analytics', 'crud');
     if (!member) return;
     try {
       const id = await createInstallationRow(member, req.body || {});
@@ -557,7 +678,7 @@ export function createApiApp(): Express {
   });
 
   app.patch('/api/installations/:id/status', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'analytics', 'crud');
     if (!admin) return;
     try {
       await updateInstallationStatusRow(
@@ -572,7 +693,7 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/installations/:id/complete', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'analytics', 'crud');
     if (!admin) return;
     try {
       const custId = await completeInstallationRow(admin, String(req.params.id), {
@@ -587,9 +708,9 @@ export function createApiApp(): Express {
     }
   });
 
-  // Integration Config (Admin only write)
+  // Integration Config (Settings division CRUD)
   app.put('/api/config/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'settings', 'crud');
     if (!admin) return;
     try {
       await saveIntegrationConfigRow(admin, String(req.params.id), req.body || {});
@@ -599,9 +720,9 @@ export function createApiApp(): Express {
     }
   });
 
-  // Operational Finance & Cash Categories
+  // Operational Finance & Cash Categories (Operations division CRUD)
   app.post('/api/operations/transactions', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'operations', 'crud');
     if (!member) return;
     try {
       const id = await createOperationalTxRow(member, req.body || {});
@@ -612,7 +733,7 @@ export function createApiApp(): Express {
   });
 
   app.put('/api/operations/transactions/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'operations', 'crud');
     if (!admin) return;
     try {
       await updateOperationalTxRow(admin, String(req.params.id), req.body || {});
@@ -623,7 +744,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/operations/transactions/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'operations', 'crud');
     if (!admin) return;
     try {
       await deleteOperationalTxRow(String(req.params.id));
@@ -634,7 +755,7 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/categories', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'operations', 'crud');
     if (!member) return;
     try {
       const txType = req.body?.txType === 'inflow' ? 'inflow' : 'outflow';
@@ -646,7 +767,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/categories/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'operations', 'crud');
     if (!admin) return;
     try {
       await deleteCashCategoryRow(String(req.params.id));
@@ -656,9 +777,9 @@ export function createApiApp(): Express {
     }
   });
 
-  // Inventory & Movements
+  // Inventory & Movements (Inventory division CRUD)
   app.post('/api/inventory/items', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'inventory', 'crud');
     if (!member) return;
     try {
       const id = await createInventoryItemRow(member, req.body || {});
@@ -669,7 +790,7 @@ export function createApiApp(): Express {
   });
 
   app.put('/api/inventory/items/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'inventory', 'crud');
     if (!admin) return;
     try {
       await updateInventoryItemRow(String(req.params.id), req.body || {});
@@ -680,7 +801,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/inventory/items/:id', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'inventory', 'crud');
     if (!admin) return;
     try {
       await deleteInventoryItemRow(String(req.params.id));
@@ -691,7 +812,7 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/inventory/inbound', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'inventory', 'crud');
     if (!member) return;
     try {
       const movementId = await recordInventoryInboundRow(member, req.body || {});
@@ -702,7 +823,7 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/inventory/outbound', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, 'inventory', 'crud');
     if (!member) return;
     try {
       const movement = await recordInventoryOutboundRow(member, req.body || {});
@@ -712,11 +833,12 @@ export function createApiApp(): Express {
     }
   });
 
-  // Evidences (authenticated read)
+  // Evidences (authenticated read scoped to division)
   app.get('/api/evidences/:kind/:id', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
-    if (!member) return;
     const kind = req.params.kind === 'inventory' ? 'inventory' : 'operational';
+    const requiredSection = kind === 'inventory' ? 'inventory' : 'operations';
+    const member = await requireSectionAccess(req, res, requiredSection, 'view');
+    if (!member) return;
     try {
       const evidence = await fetchEvidenceRow(kind, String(req.params.id));
       res.json({ evidence });
@@ -725,9 +847,9 @@ export function createApiApp(): Express {
     }
   });
 
-  // Sample Seeders (Admin only)
+  // Sample Seeders (Super Admin only)
   app.post('/api/seed/:scope', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSuperAdminAuth(req, res);
     if (!admin) return;
     try {
       const scope = String(req.params.scope);
@@ -743,7 +865,7 @@ export function createApiApp(): Express {
   // ==================== MIKROTIK & WHATSAPP PROXIES ====================
 
   app.post('/api/mikrotik/test', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, ['settings', 'mikrotik'], 'crud');
     if (!admin) return;
 
     const { host, port, user, password, useTls } = req.body as {
@@ -802,62 +924,86 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/mikrotik/traffic', async (req: Request, res: Response) => {
-    const member = await requireMemberAuth(req, res);
+    const member = await requireSectionAccess(req, res, ['overview', 'mikrotik', 'customers'], 'view');
     if (!member) return;
 
-    const { config, customers } = req.body as {
+    const { config: clientConfig, customers } = req.body as {
       config?: MikrotikConfigPayload;
       customers?: CustomerTrafficInput[];
     };
 
+    const serverCfg = await getServerMikrotikConfig();
+    const canOverrideConfig = hasSectionAccess(member, ['settings', 'mikrotik'], 'crud');
+    const effectiveCfg =
+      canOverrideConfig && clientConfig?.mikrotikHost && clientConfig?.mikrotikUser
+        ? {
+            mikrotikHost: clientConfig.mikrotikHost,
+            mikrotikPort: Number(clientConfig.mikrotikPort) || (clientConfig.mikrotikUseTls ? 443 : 80),
+            mikrotikUser: clientConfig.mikrotikUser,
+            mikrotikPassword: clientConfig.mikrotikPassword || serverCfg.mikrotikPassword,
+            mikrotikUseTls: Boolean(clientConfig.mikrotikUseTls),
+            mikrotikInterface: clientConfig.mikrotikInterface || serverCfg.mikrotikInterface,
+            simulatorEnabled: Boolean(clientConfig.simulatorEnabled),
+          }
+        : serverCfg;
+
     const customerList = Array.isArray(customers) ? customers : [];
-    const ifaceName = config?.mikrotikInterface || 'ether1-ISP';
+    const ifaceName = effectiveCfg.mikrotikInterface || 'ether1-ISP';
 
-    if (config && !config.simulatorEnabled && config.mikrotikHost && config.mikrotikUser) {
-      const port = Number(config.mikrotikPort) || (config.mikrotikUseTls ? 443 : 80);
-      const useTls = Boolean(config.mikrotikUseTls);
+    if (!effectiveCfg.simulatorEnabled && effectiveCfg.mikrotikHost && effectiveCfg.mikrotikUser) {
+      const port = Number(effectiveCfg.mikrotikPort) || (effectiveCfg.mikrotikUseTls ? 443 : 80);
+      const useTls = Boolean(effectiveCfg.mikrotikUseTls);
 
-      const [monitorRes, pppActiveRes, queueRes, resourceRes] = await Promise.all([
+      const [monitorRes, pppActiveRes, queueRes, resourceRes, identityRes] = await Promise.all([
         mikrotikHttpCall({
-          host: config.mikrotikHost,
+          host: effectiveCfg.mikrotikHost,
           port,
-          user: config.mikrotikUser,
-          password: config.mikrotikPassword || '',
+          user: effectiveCfg.mikrotikUser,
+          password: effectiveCfg.mikrotikPassword || '',
           useTls,
           method: 'POST',
           endpoint: '/rest/interface/monitor-traffic',
           body: { interface: ifaceName, once: '' },
         }),
         mikrotikHttpCall({
-          host: config.mikrotikHost,
+          host: effectiveCfg.mikrotikHost,
           port,
-          user: config.mikrotikUser,
-          password: config.mikrotikPassword || '',
+          user: effectiveCfg.mikrotikUser,
+          password: effectiveCfg.mikrotikPassword || '',
           useTls,
           method: 'GET',
           endpoint: '/rest/ppp/active?.proplist=name,address,uptime',
         }),
         mikrotikHttpCall({
-          host: config.mikrotikHost,
+          host: effectiveCfg.mikrotikHost,
           port,
-          user: config.mikrotikUser,
-          password: config.mikrotikPassword || '',
+          user: effectiveCfg.mikrotikUser,
+          password: effectiveCfg.mikrotikPassword || '',
           useTls,
           method: 'GET',
           endpoint: '/rest/queue/simple?.proplist=name,target,rate,bytes',
         }),
         mikrotikHttpCall({
-          host: config.mikrotikHost,
+          host: effectiveCfg.mikrotikHost,
           port,
-          user: config.mikrotikUser,
-          password: config.mikrotikPassword || '',
+          user: effectiveCfg.mikrotikUser,
+          password: effectiveCfg.mikrotikPassword || '',
           useTls,
           method: 'GET',
           endpoint: '/rest/system/resource',
         }),
+        mikrotikHttpCall({
+          host: effectiveCfg.mikrotikHost,
+          port,
+          user: effectiveCfg.mikrotikUser,
+          password: effectiveCfg.mikrotikPassword || '',
+          useTls,
+          method: 'GET',
+          endpoint: '/rest/system/identity',
+        }),
       ]);
 
-      if (monitorRes.ok) {
+      if (monitorRes.ok || resourceRes.ok) {
         const monitorArr = Array.isArray(monitorRes.data) ? monitorRes.data : [monitorRes.data];
         const firstMon = (monitorArr[0] || {}) as Record<string, unknown>;
         const uplinkRxMbps = Number(
@@ -874,25 +1020,30 @@ export function createApiApp(): Express {
           ? (queueRes.data as Record<string, unknown>[])
           : [];
         const resourceObj = (resourceRes.data || {}) as Record<string, unknown>;
+        const identityObj = (identityRes.data || {}) as Record<string, unknown>;
 
         const activeByName = new Map<string, Record<string, unknown>>();
         for (const row of activeRows) {
-          if (row.name) activeByName.set(String(row.name), row);
+          if (row.name) activeByName.set(String(row.name).toLowerCase(), row);
         }
 
         const queueByTargetOrName = new Map<string, Record<string, unknown>>();
         for (const q of queueRows) {
-          if (q.name) queueByTargetOrName.set(String(q.name), q);
-          if (q.target) queueByTargetOrName.set(String(q.target).split('/')[0], q);
+          if (q.name) queueByTargetOrName.set(String(q.name).toLowerCase(), q);
+          if (q.target) queueByTargetOrName.set(String(q.target).split('/')[0].toLowerCase(), q);
         }
 
         const customerTraffic: Record<string, SimulatedTrafficRow> = {};
         for (const cust of customerList) {
-          const active = activeByName.get(cust.pppoeUser);
+          const userKey = cust.pppoeUser.trim().toLowerCase();
+          const ipKey = cust.ipAddress.trim().toLowerCase();
+          const active = activeByName.get(userKey);
+          const activeIpKey = active?.address ? String(active.address).trim().toLowerCase() : '';
           const q =
-            queueByTargetOrName.get(cust.pppoeUser) ||
-            queueByTargetOrName.get(`<pppoe-${cust.pppoeUser}>`) ||
-            queueByTargetOrName.get(cust.ipAddress);
+            queueByTargetOrName.get(userKey) ||
+            queueByTargetOrName.get(`<pppoe-${userKey}>`) ||
+            (activeIpKey ? queueByTargetOrName.get(activeIpKey) : undefined) ||
+            (ipKey ? queueByTargetOrName.get(ipKey) : undefined);
 
           let rxMbps = 0;
           let txMbps = 0;
@@ -913,10 +1064,10 @@ export function createApiApp(): Express {
           customerTraffic[cust.id] = {
             customerId: cust.id,
             pppoeUser: cust.pppoeUser,
-            online: Boolean(active),
+            online: Boolean(active || (q && (rxMbps > 0 || txMbps > 0))),
             rxMbps,
             txMbps,
-            uptime: active ? String(active.uptime || '-') : 'Offline',
+            uptime: active ? String(active.uptime || '-') : q ? 'Queue Aktif' : 'Offline',
             monthlyRxGb,
             monthlyTxGb,
             latencyMs: active ? 8 : 0,
@@ -925,7 +1076,7 @@ export function createApiApp(): Express {
 
         res.json({
           mode: 'live',
-          routerIdentity: config.mikrotikHost,
+          routerIdentity: String(identityObj.name || effectiveCfg.mikrotikHost),
           interfaceName: ifaceName,
           uplinkRxMbps,
           uplinkTxMbps,
@@ -941,7 +1092,7 @@ export function createApiApp(): Express {
         generateSimulatedTelemetry(
           customerList,
           ifaceName,
-          monitorRes.error || 'Router tidak merespons, beralih otomatis ke simulator.'
+          monitorRes.error || resourceRes.error || 'Router tidak merespons, beralih otomatis ke simulator.'
         )
       );
       return;
@@ -951,25 +1102,38 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/mikrotik/toggle-isolate', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, ['mikrotik', 'customers'], 'crud');
     if (!admin) return;
 
-    const { config, pppoeUser, ipAddress, isolate } = req.body as {
+    const { config: clientConfig, pppoeUser, ipAddress, isolate } = req.body as {
       config?: MikrotikConfigPayload;
       pppoeUser?: string;
       ipAddress?: string;
       isolate?: boolean;
     };
 
-    if (config && !config.simulatorEnabled && config.mikrotikHost && config.mikrotikUser) {
-      const port = Number(config.mikrotikPort) || (config.mikrotikUseTls ? 443 : 80);
-      const useTls = Boolean(config.mikrotikUseTls);
+    const serverCfg = await getServerMikrotikConfig();
+    const effectiveCfg =
+      clientConfig?.mikrotikHost && clientConfig?.mikrotikUser
+        ? {
+            mikrotikHost: clientConfig.mikrotikHost,
+            mikrotikPort: Number(clientConfig.mikrotikPort) || (clientConfig.mikrotikUseTls ? 443 : 80),
+            mikrotikUser: clientConfig.mikrotikUser,
+            mikrotikPassword: clientConfig.mikrotikPassword || serverCfg.mikrotikPassword,
+            mikrotikUseTls: Boolean(clientConfig.mikrotikUseTls),
+            simulatorEnabled: Boolean(clientConfig.simulatorEnabled),
+          }
+        : serverCfg;
+
+    if (!effectiveCfg.simulatorEnabled && effectiveCfg.mikrotikHost && effectiveCfg.mikrotikUser) {
+      const port = Number(effectiveCfg.mikrotikPort) || (effectiveCfg.mikrotikUseTls ? 443 : 80);
+      const useTls = Boolean(effectiveCfg.mikrotikUseTls);
 
       const secretsRes = await mikrotikHttpCall({
-        host: config.mikrotikHost,
+        host: effectiveCfg.mikrotikHost,
         port,
-        user: config.mikrotikUser,
-        password: config.mikrotikPassword || '',
+        user: effectiveCfg.mikrotikUser,
+        password: effectiveCfg.mikrotikPassword || '',
         useTls,
         method: 'GET',
         endpoint: `/rest/ppp/secret?name=${encodeURIComponent(pppoeUser || '')}`,
@@ -980,10 +1144,10 @@ export function createApiApp(): Express {
         const secretId = String(secret['.id'] || '');
         if (secretId) {
           await mikrotikHttpCall({
-            host: config.mikrotikHost,
+            host: effectiveCfg.mikrotikHost,
             port,
-            user: config.mikrotikUser,
-            password: config.mikrotikPassword || '',
+            user: effectiveCfg.mikrotikUser,
+            password: effectiveCfg.mikrotikPassword || '',
             useTls,
             method: 'PATCH',
             endpoint: `/rest/ppp/secret/${encodeURIComponent(secretId)}`,
@@ -992,11 +1156,15 @@ export function createApiApp(): Express {
         }
       }
 
+      if (isolate && pppoeUser) {
+        await kickActivePppSession(pppoeUser);
+      }
+
       res.json({
         ok: true,
         mode: 'live',
         detail: isolate
-          ? `PPPoE ${pppoeUser} (${ipAddress}) diisolir pada RouterOS.`
+          ? `PPPoE ${pppoeUser} (${ipAddress || '-'}) diisolir & sesi aktif diputus di RouterOS.`
           : `PPPoE ${pppoeUser} diaktifkan kembali pada RouterOS.`,
       });
       return;
@@ -1006,13 +1174,411 @@ export function createApiApp(): Express {
       ok: true,
       mode: 'simulator',
       detail: isolate
-        ? `Simulasi isolir queue ${pppoeUser} (${ipAddress}) diterapkan.`
-        : `Simulasi aktivasi queue ${pppoeUser} (${ipAddress}) diterapkan.`,
+        ? `Simulasi isolir queue ${pppoeUser} (${ipAddress || '-'}) diterapkan.`
+        : `Simulasi aktivasi queue ${pppoeUser} (${ipAddress || '-'}) diterapkan.`,
     });
   });
 
+  // Remote MikroTik Snapshot (Read-Only for Mikrotik viewers)
+  app.get('/api/mikrotik/remote', async (req: Request, res: Response) => {
+    const member = await requireSectionAccess(req, res, 'mikrotik', 'view');
+    if (!member) return;
+    try {
+      const supabase = getSupabaseAdmin();
+      const [custRes, planRes] = await Promise.all([
+        supabase.from('customers').select('*').order('full_name', { ascending: true }),
+        supabase.from('service_plans').select('*').order('price_idr', { ascending: true }),
+      ]);
+      const planList: PlanSyncInput[] = (planRes.data || []).map((r) => ({
+        id: String(r.id),
+        name: String(r.name || ''),
+        downloadMbps: Number(r.download_mbps || 20),
+        uploadMbps: Number(r.upload_mbps || 10),
+        mikrotikProfile: String(r.mikrotik_profile || ''),
+        priceIdr: Number(r.price_idr || 0),
+      }));
+      const planMap = new Map(planList.map((p) => [p.id, p]));
+      const customerList: CustomerSyncInput[] = (custRes.data || []).map((r) => {
+        const p = planMap.get(String(r.plan_id || ''));
+        return {
+          id: String(r.id),
+          fullName: String(r.full_name || ''),
+          pppoeUser: String(r.pppoe_user || ''),
+          ipAddress: String(r.ip_address || ''),
+          planId: String(r.plan_id || ''),
+          planName: String(r.plan_name || ''),
+          status: (String(r.status || 'active') as 'active' | 'suspended' | 'terminated'),
+          downloadMbps: p?.downloadMbps || 20,
+          uploadMbps: p?.uploadMbps || 10,
+        };
+      });
+
+      const snapshot = await fetchMikrotikRemoteSnapshot(customerList, planList);
+      res.json(snapshot);
+    } catch (err) {
+      sendError(res, err, 'Gagal memuat snapshot remote MikroTik.');
+    }
+  });
+
+  // Pull & Import Existing PPPoE Customers + Profiles from MikroTik -> Supabase
+  app.post('/api/mikrotik/sync-customers', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, ['mikrotik', 'customers'], 'crud');
+    if (!admin) return;
+    try {
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost || !cfg.mikrotikUser) {
+        res.status(400).json({
+          error:
+            'Nonaktifkan Mode Simulator dan isi IP Publik / Cloud DDNS MikroTik terlebih dahulu di Pengaturan untuk menarik pelanggan asli dari router.',
+        });
+        return;
+      }
+
+      const base = {
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+      };
+
+      const [secRes, profRes] = await Promise.all([
+        mikrotikHttpCall({ ...base, method: 'GET', endpoint: '/rest/ppp/secret' }),
+        mikrotikHttpCall({ ...base, method: 'GET', endpoint: '/rest/ppp/profile' }),
+      ]);
+
+      if (!secRes.ok || !Array.isArray(secRes.data)) {
+        res.status(502).json({
+          error:
+            secRes.error ||
+            `Gagal membaca daftar PPPoE Secret dari MikroTik (HTTP ${secRes.status}).`,
+        });
+        return;
+      }
+
+      const secrets = (secRes.data as Record<string, unknown>[]).map((r) => ({
+        name: String(r.name || ''),
+        profile: String(r.profile || 'default'),
+        remoteAddress: String(r['remote-address'] || ''),
+        disabled: r.disabled === 'true' || r.disabled === true,
+        comment: String(r.comment || ''),
+      }));
+
+      const profiles = Array.isArray(profRes.data)
+        ? (profRes.data as Record<string, unknown>[]).map((p) => ({
+            name: String(p.name || ''),
+            rateLimit: String(p['rate-limit'] || ''),
+          }))
+        : [];
+
+      const result = await syncMikrotikCustomersRows(admin, secrets, profiles);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendError(res, err, 'Gagal menyinkronkan pelanggan dari MikroTik.');
+    }
+  });
+
+  // Remote CRUD PPPoE Secret
+  app.post('/api/mikrotik/pppoe/upsert', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const name = String(body.name || '').trim();
+      if (!name) {
+        res.status(400).json({ error: 'Username PPPoE wajib diisi.' });
+        return;
+      }
+      const result = await syncCustomerToMikrotikSecret({
+        pppoeUser: name,
+        password: body.password ? String(body.password) : undefined,
+        profile: String(body.profile || 'default'),
+        ipAddress: body.remoteAddress ? String(body.remoteAddress) : undefined,
+        disabled: Boolean(body.disabled),
+        comment: body.comment !== undefined ? String(body.comment) : undefined,
+        service: body.service ? String(body.service) : 'pppoe',
+      });
+      if (body.disabled) {
+        await kickActivePppSession(name);
+      }
+      res.json(result);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/mikrotik/pppoe/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({ ok: true, mode: 'simulator', detail: 'PPPoE Secret dihapus (mode simulator).' });
+        return;
+      }
+      const result = await mikrotikHttpCall({
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+        method: 'DELETE',
+        endpoint: `/rest/ppp/secret/${encodeURIComponent(String(req.params.id))}`,
+      });
+      res.json({
+        ok: result.ok,
+        mode: 'live',
+        detail: result.ok ? 'PPPoE Secret dihapus dari MikroTik.' : result.error || 'Gagal menghapus secret.',
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/mikrotik/pppoe/kick', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const name = String(req.body?.name || '').trim();
+      if (!name) {
+        res.status(400).json({ error: 'Nama PPPoE wajib diisi.' });
+        return;
+      }
+      const result = await kickActivePppSession(name);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Remote CRUD Simple Queue
+  app.post('/api/mikrotik/queues/upsert', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const id = body.id ? String(body.id).trim() : '';
+      const name = String(body.name || '').trim();
+      const target = String(body.target || '').trim();
+      const maxLimit = String(body.maxLimit || '').trim();
+      if (!name || !target || !maxLimit) {
+        res.status(400).json({ error: 'Nama queue, target IP, dan max-limit wajib diisi.' });
+        return;
+      }
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({
+          ok: true,
+          mode: 'simulator',
+          detail: `Queue "${name}" (${target} -> ${maxLimit}) disimpan pada mode simulator.`,
+        });
+        return;
+      }
+      const base = {
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+      };
+      const payload: Record<string, unknown> = {
+        name,
+        target,
+        'max-limit': maxLimit,
+        disabled: body.disabled ? 'true' : 'false',
+      };
+      if (body.comment !== undefined) payload.comment = String(body.comment).slice(0, 140);
+
+      const apiRes = id
+        ? await mikrotikHttpCall({
+            ...base,
+            method: 'PATCH',
+            endpoint: `/rest/queue/simple/${encodeURIComponent(id)}`,
+            body: payload,
+          })
+        : await mikrotikHttpCall({
+            ...base,
+            method: 'PUT',
+            endpoint: '/rest/queue/simple',
+            body: payload,
+          });
+      res.json({
+        ok: apiRes.ok,
+        mode: 'live',
+        detail: apiRes.ok
+          ? `Simple Queue "${name}" berhasil disimpan di MikroTik.`
+          : apiRes.error || `Gagal menyimpan Simple Queue (HTTP ${apiRes.status}).`,
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/mikrotik/queues/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({ ok: true, mode: 'simulator', detail: 'Simple Queue dihapus (mode simulator).' });
+        return;
+      }
+      const result = await mikrotikHttpCall({
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+        method: 'DELETE',
+        endpoint: `/rest/queue/simple/${encodeURIComponent(String(req.params.id))}`,
+      });
+      res.json({
+        ok: result.ok,
+        mode: 'live',
+        detail: result.ok ? 'Simple Queue dihapus dari MikroTik.' : result.error || 'Gagal menghapus queue.',
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Remote CRUD PPP Profile
+  app.post('/api/mikrotik/profiles/upsert', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const name = String(body.name || '').trim();
+      const uploadMbps = Math.max(1, Number(body.uploadMbps) || 10);
+      const downloadMbps = Math.max(1, Number(body.downloadMbps) || 20);
+      if (!name) {
+        res.status(400).json({ error: 'Nama PPP Profile wajib diisi.' });
+        return;
+      }
+      const result = await syncPlanToMikrotikProfile({
+        profileName: name,
+        downloadMbps,
+        uploadMbps,
+        localAddress: body.localAddress ? String(body.localAddress) : undefined,
+        remoteAddress: body.remoteAddress ? String(body.remoteAddress) : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/mikrotik/profiles/:id', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({ ok: true, mode: 'simulator', detail: 'PPP Profile dihapus (mode simulator).' });
+        return;
+      }
+      const result = await mikrotikHttpCall({
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+        method: 'DELETE',
+        endpoint: `/rest/ppp/profile/${encodeURIComponent(String(req.params.id))}`,
+      });
+      res.json({
+        ok: result.ok,
+        mode: 'live',
+        detail: result.ok ? 'PPP Profile dihapus dari MikroTik.' : result.error || 'Gagal menghapus profile.',
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Remote Interface Enable/Disable & System Reboot
+  app.post('/api/mikrotik/interfaces/toggle', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    try {
+      const id = String(req.body?.id || '').trim();
+      const disabled = Boolean(req.body?.disabled);
+      if (!id) {
+        res.status(400).json({ error: 'ID interface wajib disertakan.' });
+        return;
+      }
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({
+          ok: true,
+          mode: 'simulator',
+          detail: `Interface ${id} ${disabled ? 'dinonaktifkan' : 'diaktifkan'} (simulator).`,
+        });
+        return;
+      }
+      const result = await mikrotikHttpCall({
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+        method: 'PATCH',
+        endpoint: `/rest/interface/${encodeURIComponent(id)}`,
+        body: { disabled: disabled ? 'true' : 'false' },
+      });
+      res.json({
+        ok: result.ok,
+        mode: 'live',
+        detail: result.ok
+          ? `Interface berhasil ${disabled ? 'dinonaktifkan' : 'diaktifkan'} di MikroTik.`
+          : result.error || 'Gagal mengubah status interface.',
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/mikrotik/system/reboot', async (req: Request, res: Response) => {
+    const admin = await requireSectionAccess(req, res, 'mikrotik', 'crud');
+    if (!admin) return;
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ error: 'Konfirmasi reboot wajib disetujui.' });
+      return;
+    }
+    try {
+      const cfg = await getServerMikrotikConfig();
+      if (cfg.simulatorEnabled || !cfg.mikrotikHost) {
+        res.json({
+          ok: true,
+          mode: 'simulator',
+          detail: 'Perintah reboot router dijalankan pada mode simulator.',
+        });
+        return;
+      }
+      const result = await mikrotikHttpCall({
+        host: cfg.mikrotikHost,
+        port: cfg.mikrotikPort || (cfg.mikrotikUseTls ? 443 : 80),
+        user: cfg.mikrotikUser,
+        password: cfg.mikrotikPassword,
+        useTls: cfg.mikrotikUseTls,
+        method: 'POST',
+        endpoint: '/rest/system/reboot',
+        body: {},
+      });
+      res.json({
+        ok: result.ok,
+        mode: 'live',
+        detail: result.ok
+          ? 'Perintah reboot dikirim ke MikroTik RouterOS. Router akan offline 30-60 detik.'
+          : result.error || 'Gagal mengirim perintah reboot.',
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
   app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
-    const admin = await requireAdminAuth(req, res);
+    const admin = await requireSectionAccess(req, res, 'billing', 'crud');
     if (!admin) return;
 
     const { provider, endpoint, apiKey, phone, message, invoiceNumber } = req.body as {

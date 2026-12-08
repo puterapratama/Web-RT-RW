@@ -1,4 +1,4 @@
-import { makeSafeId, type AuthenticatedMember } from './_auth.ts';
+import { hasSectionAccess, makeSafeId, type AuthenticatedMember } from './_auth.ts';
 import { getSupabaseAdmin } from './_supabase.ts';
 
 export const DEFAULT_WA_TEMPLATE =
@@ -245,7 +245,17 @@ function assertNoError(error: { message: string } | null, context: string): void
 
 export async function fetchWorkspaceData(member: AuthenticatedMember) {
   const supabase = getSupabaseAdmin();
-  const isAdmin = member.role === 'admin';
+  const isSuperAdmin = member.isSuperAdmin;
+  const canSeeSecrets = isSuperAdmin || hasSectionAccess(member, 'settings', 'crud');
+  const canReadPlans = hasSectionAccess(member, ['overview', 'customers', 'billing', 'analytics'], 'view');
+  const canReadCustomers = hasSectionAccess(member, ['overview', 'mikrotik', 'customers', 'analytics'], 'view');
+  const canReadInvoices = hasSectionAccess(member, ['overview', 'billing', 'operations', 'analytics'], 'view');
+  const canReadInstalls = hasSectionAccess(member, ['overview', 'analytics'], 'view');
+  const canReadWaLogs = hasSectionAccess(member, ['billing'], 'view');
+  const canReadOperations = hasSectionAccess(member, ['operations'], 'view');
+  const canReadInventory = hasSectionAccess(member, ['inventory'], 'view');
+
+  const emptyResult = { data: [] as Record<string, unknown>[], error: null };
 
   const [
     plansRes,
@@ -259,20 +269,38 @@ export async function fetchWorkspaceData(member: AuthenticatedMember) {
     invItemsRes,
     invMovesRes,
   ] = await Promise.all([
-    supabase.from('service_plans').select('*').order('price_idr', { ascending: true }),
-    supabase.from('customers').select('*').order('full_name', { ascending: true }),
-    supabase.from('invoices').select('*').order('due_date', { ascending: false }),
-    supabase.from('installations').select('*').order('scheduled_date', { ascending: false }),
-    supabase.from('wa_logs').select('*').order('created_at', { ascending: false }).limit(200),
-    supabase.from('integration_config').select('*').limit(5),
-    supabase.from('operational_transactions').select('*').order('tx_date', { ascending: false }),
-    supabase.from('cash_categories').select('*').order('name', { ascending: true }),
-    supabase.from('inventory_items').select('*').order('name', { ascending: true }),
-    supabase
-      .from('inventory_movements')
-      .select('*')
-      .order('movement_date', { ascending: false })
-      .order('created_at', { ascending: false }),
+    canReadPlans
+      ? supabase.from('service_plans').select('*').order('price_idr', { ascending: true })
+      : Promise.resolve(emptyResult),
+    canReadCustomers
+      ? supabase.from('customers').select('*').order('full_name', { ascending: true })
+      : Promise.resolve(emptyResult),
+    canReadInvoices
+      ? supabase.from('invoices').select('*').order('due_date', { ascending: false })
+      : Promise.resolve(emptyResult),
+    canReadInstalls
+      ? supabase.from('installations').select('*').order('scheduled_date', { ascending: false })
+      : Promise.resolve(emptyResult),
+    canReadWaLogs
+      ? supabase.from('wa_logs').select('*').order('created_at', { ascending: false }).limit(200)
+      : Promise.resolve(emptyResult),
+    supabase.from('integration_config').select('*').neq('id', 'cfg_rbac_meta').limit(5),
+    canReadOperations
+      ? supabase.from('operational_transactions').select('*').order('tx_date', { ascending: false })
+      : Promise.resolve(emptyResult),
+    canReadOperations
+      ? supabase.from('cash_categories').select('*').order('name', { ascending: true })
+      : Promise.resolve(emptyResult),
+    canReadInventory
+      ? supabase.from('inventory_items').select('*').order('name', { ascending: true })
+      : Promise.resolve(emptyResult),
+    canReadInventory
+      ? supabase
+          .from('inventory_movements')
+          .select('*')
+          .order('movement_date', { ascending: false })
+          .order('created_at', { ascending: false })
+      : Promise.resolve(emptyResult),
   ]);
 
   assertNoError(plansRes.error, 'fetch_plans');
@@ -287,7 +315,7 @@ export async function fetchWorkspaceData(member: AuthenticatedMember) {
   assertNoError(invMovesRes.error, 'fetch_inventory_movements');
 
   let configRows = configsRes.data || [];
-  if (configRows.length === 0 && isAdmin) {
+  if (configRows.length === 0 && isSuperAdmin) {
     const defaultCfg = {
       id: 'cfg_default',
       isp_name: 'NetPulse RT/RW Net',
@@ -319,7 +347,7 @@ export async function fetchWorkspaceData(member: AuthenticatedMember) {
     invoices: (invoicesRes.data || []).map((r) => mapInvoice(r as Record<string, unknown>)),
     installations: (installsRes.data || []).map((r) => mapInstallation(r as Record<string, unknown>)),
     waLogs: (logsRes.data || []).map((r) => mapWaLog(r as Record<string, unknown>)),
-    configs: configRows.map((r) => mapConfig(r as Record<string, unknown>, isAdmin)),
+    configs: configRows.map((r) => mapConfig(r as Record<string, unknown>, canSeeSecrets)),
     operationalTx: (opTxRes.data || []).map((r) => mapOperationalTx(r as Record<string, unknown>)),
     cashCategories: (catsRes.data || []).map((r) => mapCategory(r as Record<string, unknown>)),
     inventoryItems: (invItemsRes.data || []).map((r) => mapInventoryItem(r as Record<string, unknown>)),
@@ -347,6 +375,33 @@ export async function createServicePlanRow(
   });
   assertNoError(error, 'create_plan');
   return id;
+}
+
+export async function updateServicePlanRow(
+  planId: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (payload.name !== undefined) updates.name = String(payload.name).trim().slice(0, 80);
+  if (payload.downloadMbps !== undefined)
+    updates.download_mbps = Math.max(1, Number(payload.downloadMbps) || 20);
+  if (payload.uploadMbps !== undefined)
+    updates.upload_mbps = Math.max(1, Number(payload.uploadMbps) || 10);
+  if (payload.priceIdr !== undefined)
+    updates.price_idr = Math.max(0, Number(payload.priceIdr) || 0);
+  if (payload.mikrotikProfile !== undefined)
+    updates.mikrotik_profile = String(payload.mikrotikProfile).trim().slice(0, 80);
+  if (payload.isActive !== undefined) updates.is_active = Boolean(payload.isActive);
+
+  const { error } = await supabase.from('service_plans').update(updates).eq('id', planId);
+  assertNoError(error, 'update_plan');
+}
+
+export async function deleteServicePlanRow(planId: string): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase.from('service_plans').delete().eq('id', planId);
+  assertNoError(error, 'delete_plan');
 }
 
 export async function createCustomerRow(
@@ -422,6 +477,164 @@ export async function deleteCustomerRow(customerId: string): Promise<void> {
   assertNoError(error, 'delete_customer');
 }
 
+function parseRateMbps(rateLimit?: string): { uploadMbps: number; downloadMbps: number } {
+  const raw = String(rateLimit || '').trim();
+  const firstToken = raw.split(/\s+/)[0] || '';
+  if (!firstToken.includes('/')) {
+    return { uploadMbps: 10, downloadMbps: 20 };
+  }
+  const parsePart = (part: string) => {
+    const clean = part.trim().toLowerCase();
+    const num = parseFloat(clean.replace(/[^0-9.]/g, '')) || 0;
+    if (clean.endsWith('k')) return Math.max(1, Math.round(num / 1000));
+    if (clean.endsWith('g')) return Math.max(1, Math.round(num * 1000));
+    return Math.max(1, Math.round(num || 10));
+  };
+  const [upPart, downPart] = firstToken.split('/');
+  return {
+    uploadMbps: parsePart(upPart),
+    downloadMbps: parsePart(downPart),
+  };
+}
+
+export async function syncMikrotikCustomersRows(
+  member: AuthenticatedMember,
+  secrets: Array<{
+    name: string;
+    profile?: string;
+    remoteAddress?: string;
+    disabled?: boolean;
+    comment?: string;
+  }>,
+  profiles: Array<{
+    name: string;
+    rateLimit?: string;
+  }>
+): Promise<{ importedCount: number; updatedCount: number; createdPlansCount: number }> {
+  const supabase = getSupabaseAdmin();
+  const [plansRes, custRes] = await Promise.all([
+    supabase.from('service_plans').select('*'),
+    supabase.from('customers').select('*'),
+  ]);
+  assertNoError(plansRes.error, 'sync_fetch_plans');
+  assertNoError(custRes.error, 'sync_fetch_customers');
+
+  const planList = (plansRes.data || []) as Record<string, unknown>[];
+  const planByProfile = new Map<string, Record<string, unknown>>();
+  for (const p of planList) {
+    const prof = String(p.mikrotik_profile || '').trim().toLowerCase();
+    if (prof) planByProfile.set(prof, p);
+    const nm = String(p.name || '').trim().toLowerCase();
+    if (nm && !planByProfile.has(nm)) planByProfile.set(nm, p);
+  }
+
+  const profileMeta = new Map<string, { name: string; rateLimit?: string }>();
+  for (const pr of profiles) {
+    if (pr.name) profileMeta.set(pr.name.trim().toLowerCase(), pr);
+  }
+
+  let createdPlansCount = 0;
+  const newPlansToInsert: Record<string, unknown>[] = [];
+
+  for (const sec of secrets) {
+    const profKey = String(sec.profile || 'default').trim().toLowerCase();
+    if (!profKey || planByProfile.has(profKey)) continue;
+    const meta = profileMeta.get(profKey);
+    const { uploadMbps, downloadMbps } = parseRateMbps(meta?.rateLimit);
+    const planId = makeSafeId('plan');
+    const profOriginal = String(sec.profile || 'default').trim().slice(0, 80);
+    const planRow = {
+      id: planId,
+      name: `${profOriginal} (${downloadMbps} Mbps)`.slice(0, 80),
+      download_mbps: downloadMbps,
+      upload_mbps: uploadMbps,
+      price_idr: Math.max(100000, downloadMbps * 10000),
+      mikrotik_profile: profOriginal,
+      is_active: true,
+      owner_id: member.id,
+    };
+    newPlansToInsert.push(planRow);
+    planByProfile.set(profKey, planRow);
+    createdPlansCount += 1;
+  }
+
+  if (newPlansToInsert.length > 0) {
+    const { error: planErr } = await supabase.from('service_plans').insert(newPlansToInsert);
+    assertNoError(planErr, 'sync_insert_plans');
+  }
+
+  const existingByPppoe = new Map<string, Record<string, unknown>>();
+  for (const c of (custRes.data || []) as Record<string, unknown>[]) {
+    const u = String(c.pppoe_user || '').trim().toLowerCase();
+    if (u) existingByPppoe.set(u, c);
+  }
+
+  let importedCount = 0;
+  let updatedCount = 0;
+  const toInsert: Record<string, unknown>[] = [];
+  const today = getTodayIso();
+
+  for (const sec of secrets) {
+    const pppoeUser = String(sec.name || '').trim().slice(0, 60);
+    if (!pppoeUser) continue;
+
+    const profName = String(sec.profile || 'default').trim();
+    const matchedPlan = planByProfile.get(profName.toLowerCase()) || planList[0] || newPlansToInsert[0];
+    const nextStatus = sec.disabled ? 'suspended' : 'active';
+    const existing = existingByPppoe.get(pppoeUser.toLowerCase());
+
+    if (!existing) {
+      toInsert.push({
+        id: makeSafeId('cust'),
+        full_name: String(sec.comment || pppoeUser).trim().slice(0, 100),
+        phone: '',
+        address: 'Sinkronisasi MikroTik',
+        odp_code: 'MIKROTIK-SYNC',
+        pppoe_user: pppoeUser,
+        ip_address: String(sec.remoteAddress || '').trim().slice(0, 45),
+        plan_id: matchedPlan ? String(matchedPlan.id) : '',
+        plan_name: matchedPlan ? String(matchedPlan.name) : profName,
+        monthly_fee: matchedPlan ? Number(matchedPlan.price_idr || 0) : 150000,
+        due_day: 10,
+        status: nextStatus,
+        joined_date: today,
+        terminated_date: '',
+        termination_reason: '',
+        owner_id: member.id,
+      });
+      importedCount += 1;
+    } else {
+      const updates: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (sec.remoteAddress && sec.remoteAddress.trim()) {
+        updates.ip_address = sec.remoteAddress.trim().slice(0, 45);
+      }
+      if (matchedPlan && String(existing.plan_id || '') !== String(matchedPlan.id)) {
+        updates.plan_id = String(matchedPlan.id);
+        updates.plan_name = String(matchedPlan.name);
+        updates.monthly_fee = Number(matchedPlan.price_idr || 0);
+      }
+      if (String(existing.status || '') !== 'terminated') {
+        updates.status = nextStatus;
+      }
+      const { error: updErr } = await supabase
+        .from('customers')
+        .update(updates)
+        .eq('id', String(existing.id));
+      assertNoError(updErr, 'sync_update_customer');
+      updatedCount += 1;
+    }
+  }
+
+  if (toInsert.length > 0) {
+    const { error: insErr } = await supabase.from('customers').insert(toInsert);
+    assertNoError(insErr, 'sync_insert_customers');
+  }
+
+  return { importedCount, updatedCount, createdPlansCount };
+}
+
 export async function generateMonthlyInvoicesRows(
   member: AuthenticatedMember,
   period: string
@@ -486,6 +699,12 @@ export async function markInvoicePaidRow(invoiceId: string): Promise<void> {
     })
     .eq('id', invoiceId);
   assertNoError(error, 'mark_invoice_paid');
+}
+
+export async function deleteInvoiceRow(invoiceId: string): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const { error } = await supabase.from('invoices').delete().eq('id', invoiceId);
+  assertNoError(error, 'delete_invoice');
 }
 
 export async function recordWaDispatchRows(

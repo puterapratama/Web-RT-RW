@@ -1,7 +1,9 @@
 import {
   Activity,
   Ban,
+  Download,
   Edit3,
+  Eye,
   Layers,
   Plus,
   Power,
@@ -13,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatDateId, formatIdr, getTodayIso } from '../lib/formatters';
-import { authFetch } from '../lib/ispService';
+import { authFetch, type MikrotikSyncResult } from '../lib/ispService';
 import type {
   Customer,
   CustomerStatus,
@@ -32,8 +34,12 @@ interface CustomersViewProps {
     payload: Omit<
       Customer,
       'id' | 'ownerId' | 'createdAt' | 'updatedAt' | 'terminatedDate' | 'terminationReason'
-    >
-  ) => Promise<void>;
+    > & {
+      pppoePassword?: string;
+      mikrotikProfile?: string;
+      syncToMikrotik?: boolean;
+    }
+  ) => Promise<MikrotikSyncResult | undefined>;
   onUpdateCustomer: (
     customerId: string,
     payload: Partial<
@@ -50,17 +56,34 @@ interface CustomersViewProps {
         | 'monthlyFee'
         | 'dueDay'
       >
-    >
-  ) => Promise<void>;
+    > & {
+      pppoePassword?: string;
+      syncToMikrotik?: boolean;
+    }
+  ) => Promise<MikrotikSyncResult | undefined>;
   onUpdateStatus: (
     customerId: string,
     status: CustomerStatus,
     reason?: string
   ) => Promise<void>;
-  onDeleteCustomer: (customerId: string) => Promise<void>;
+  onDeleteCustomer: (customerId: string, deleteFromMikrotik?: boolean) => Promise<void>;
   onCreatePlan: (
-    payload: Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
-  ) => Promise<void>;
+    payload: Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & {
+      syncToMikrotik?: boolean;
+    }
+  ) => Promise<MikrotikSyncResult | undefined>;
+  onUpdatePlan: (
+    planId: string,
+    payload: Partial<Omit<ServicePlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> & {
+      syncToMikrotik?: boolean;
+    }
+  ) => Promise<MikrotikSyncResult | undefined>;
+  onDeletePlan: (planId: string) => Promise<void>;
+  onSyncFromMikrotik: () => Promise<{
+    importedCount: number;
+    updatedCount: number;
+    createdPlansCount: number;
+  }>;
 }
 
 export function CustomersView({
@@ -74,6 +97,9 @@ export function CustomersView({
   onUpdateStatus,
   onDeleteCustomer,
   onCreatePlan,
+  onUpdatePlan,
+  onDeletePlan,
+  onSyncFromMikrotik,
 }: CustomersViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | CustomerStatus>('all');
@@ -90,20 +116,24 @@ export function CustomersView({
   const [address, setAddress] = useState('');
   const [odpCode, setOdpCode] = useState('ODP-RW01-01');
   const [pppoeUser, setPppoeUser] = useState('');
+  const [pppoePassword, setPppoePassword] = useState('');
   const [ipAddress, setIpAddress] = useState('10.20.1.50');
   const [planId, setPlanId] = useState(plans[0]?.id || '');
   const [dueDay, setDueDay] = useState(10);
+  const [syncCustToMikrotik, setSyncCustToMikrotik] = useState(true);
 
   // Termination dialog state
   const [terminatingCustomer, setTerminatingCustomer] = useState<Customer | null>(null);
   const [termReason, setTermReason] = useState('Pindah domisili / Berhenti berlangganan');
 
-  // New Plan Form State
+  // Plan Form State (Create / Edit)
+  const [editingPlan, setEditingPlan] = useState<ServicePlan | null>(null);
   const [planName, setPlanName] = useState('');
   const [planDown, setPlanDown] = useState(20);
   const [planUp, setPlanUp] = useState(10);
   const [planPrice, setPlanPrice] = useState(200000);
   const [planProfile, setPlanProfile] = useState('prof-20m');
+  const [syncPlanToMikrotik, setSyncPlanToMikrotik] = useState(true);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -135,33 +165,40 @@ export function CustomersView({
   }, [customers, telemetry]);
 
   function openNewCustomerModal() {
+    if (!isAdmin) return;
     setEditingCustomer(null);
     setFullName('');
     setPhone('628');
     setAddress('');
     setOdpCode('ODP-RW01-01');
     setPppoeUser('');
+    setPppoePassword('');
     setIpAddress(`10.20.1.${20 + customers.length}`);
     setPlanId(plans[0]?.id || '');
     setDueDay(10);
+    setSyncCustToMikrotik(true);
     setShowAddModal(true);
   }
 
   function openEditCustomerModal(cust: Customer) {
+    if (!isAdmin) return;
     setEditingCustomer(cust);
     setFullName(cust.fullName);
     setPhone(cust.phone);
     setAddress(cust.address);
     setOdpCode(cust.odpCode);
     setPppoeUser(cust.pppoeUser);
+    setPppoePassword('');
     setIpAddress(cust.ipAddress);
     setPlanId(cust.planId);
     setDueDay(cust.dueDay);
+    setSyncCustToMikrotik(true);
     setShowAddModal(true);
   }
 
   async function handleSaveCustomer(e: React.FormEvent) {
     e.preventDefault();
+    if (!isAdmin) return;
     const chosenPlan = plans.find((p) => p.id === planId) || plans[0];
     if (!chosenPlan) {
       setActionNotice('Buat minimal 1 paket internet terlebih dahulu.');
@@ -171,7 +208,7 @@ export function CustomersView({
     setBusyAction('save-customer');
     try {
       if (editingCustomer) {
-        await onUpdateCustomer(editingCustomer.id, {
+        const sync = await onUpdateCustomer(editingCustomer.id, {
           fullName,
           phone,
           address,
@@ -182,10 +219,14 @@ export function CustomersView({
           planName: chosenPlan.name,
           monthlyFee: chosenPlan.priceIdr,
           dueDay,
+          pppoePassword: pppoePassword || undefined,
+          syncToMikrotik: syncCustToMikrotik,
         });
-        setActionNotice(`Data pelanggan ${fullName} berhasil diperbarui.`);
+        setActionNotice(
+          `Data pelanggan ${fullName} berhasil diperbarui.${sync ? ` (${sync.detail})` : ''}`
+        );
       } else {
-        await onCreateCustomer({
+        const sync = await onCreateCustomer({
           fullName,
           phone,
           address,
@@ -198,16 +239,39 @@ export function CustomersView({
           dueDay,
           status: 'active',
           joinedDate: getTodayIso(),
+          pppoePassword: pppoePassword || undefined,
+          mikrotikProfile: chosenPlan.mikrotikProfile,
+          syncToMikrotik: syncCustToMikrotik,
         });
-        setActionNotice(`Pelanggan baru ${fullName} ditambahkan & siap dipantau.`);
+        setActionNotice(
+          `Pelanggan baru ${fullName} ditambahkan.${sync ? ` (${sync.detail})` : ''}`
+        );
       }
       setShowAddModal(false);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Gagal menyimpan pelanggan.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSyncMikrotikPull() {
+    if (!isAdmin) return;
+    setBusyAction('sync-mikrotik');
+    try {
+      const res = await onSyncFromMikrotik();
+      setActionNotice(
+        `Sinkronisasi MikroTik selesai: ${res.importedCount} pelanggan baru diimpor, ${res.updatedCount} diperbarui, ${res.createdPlansCount} paket dibuat otomatis.`
+      );
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Gagal menarik pelanggan dari MikroTik.');
     } finally {
       setBusyAction(null);
     }
   }
 
   async function handleToggleIsolate(cust: Customer) {
+    if (!isAdmin) return;
     const nextIsolate = cust.status === 'active';
     setBusyAction(cust.id);
     try {
@@ -235,7 +299,7 @@ export function CustomersView({
 
   async function handleConfirmTerminate(e: React.FormEvent) {
     e.preventDefault();
-    if (!terminatingCustomer) return;
+    if (!isAdmin || !terminatingCustomer) return;
     setBusyAction(terminatingCustomer.id);
     try {
       await onUpdateStatus(terminatingCustomer.id, 'terminated', termReason);
@@ -249,20 +313,76 @@ export function CustomersView({
     }
   }
 
-  async function handleCreatePlanSubmit(e: React.FormEvent) {
+  function startEditPlan(p: ServicePlan) {
+    if (!isAdmin) return;
+    setEditingPlan(p);
+    setPlanName(p.name);
+    setPlanDown(p.downloadMbps);
+    setPlanUp(p.uploadMbps);
+    setPlanPrice(p.priceIdr);
+    setPlanProfile(p.mikrotikProfile);
+    setSyncPlanToMikrotik(true);
+  }
+
+  function resetPlanForm() {
+    setEditingPlan(null);
+    setPlanName('');
+    setPlanDown(20);
+    setPlanUp(10);
+    setPlanPrice(200000);
+    setPlanProfile('prof-20m');
+    setSyncPlanToMikrotik(true);
+  }
+
+  async function handleSavePlanSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!isAdmin) return;
     setBusyAction('save-plan');
     try {
-      await onCreatePlan({
-        name: planName,
-        downloadMbps: planDown,
-        uploadMbps: planUp,
-        priceIdr: planPrice,
-        mikrotikProfile: planProfile,
-        isActive: true,
-      });
-      setPlanName('');
-      setActionNotice(`Paket internet ${planName} berhasil ditambahkan.`);
+      if (editingPlan) {
+        const sync = await onUpdatePlan(editingPlan.id, {
+          name: planName,
+          downloadMbps: planDown,
+          uploadMbps: planUp,
+          priceIdr: planPrice,
+          mikrotikProfile: planProfile,
+          syncToMikrotik: syncPlanToMikrotik,
+        });
+        setActionNotice(
+          `Paket internet ${planName} diperbarui.${sync ? ` (${sync.detail})` : ''}`
+        );
+        resetPlanForm();
+      } else {
+        const sync = await onCreatePlan({
+          name: planName,
+          downloadMbps: planDown,
+          uploadMbps: planUp,
+          priceIdr: planPrice,
+          mikrotikProfile: planProfile,
+          isActive: true,
+          syncToMikrotik: syncPlanToMikrotik,
+        });
+        setActionNotice(
+          `Paket internet ${planName} berhasil ditambahkan.${sync ? ` (${sync.detail})` : ''}`
+        );
+        resetPlanForm();
+      }
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Gagal menyimpan paket.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDeletePlanItem(p: ServicePlan) {
+    if (!isAdmin) return;
+    setBusyAction(`del-plan-${p.id}`);
+    try {
+      await onDeletePlan(p.id);
+      if (editingPlan?.id === p.id) resetPlanForm();
+      setActionNotice(`Paket "${p.name}" berhasil dihapus.`);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Gagal menghapus paket.');
     } finally {
       setBusyAction(null);
     }
@@ -317,6 +437,17 @@ export function CustomersView({
         </div>
       )}
 
+      {!isAdmin && (
+        <div className="px-4 py-3 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-center gap-2.5">
+          <Eye className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Mode Lihat Saja (Akses User): Anda dapat memantau daftar pelanggan, paket, dan traffic
+            MikroTik secara langsung. Perubahan data, pembuatan paket, isolir, dan sinkronisasi
+            hanya tersedia untuk Super Admin.
+          </span>
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="p-4 rounded-xl bg-[#0F1623] border border-slate-800/90 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -356,23 +487,38 @@ export function CustomersView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowPlanModal(true)}
             className="px-3.5 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Paket ({plans.length})</span>
+            <span>{isAdmin ? `Kelola Paket (${plans.length})` : `Lihat Paket (${plans.length})`}</span>
           </button>
-          <button
-            type="button"
-            onClick={openNewCustomerModal}
-            className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Pelanggan</span>
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleSyncMikrotikPull()}
+                disabled={busyAction === 'sync-mikrotik'}
+                className="px-3.5 py-2 rounded-lg border border-cyan-500/50 hover:bg-cyan-500/10 text-xs font-semibold text-cyan-300 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {busyAction === 'sync-mikrotik' ? 'Menarik Data...' : 'Sync dari MikroTik'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={openNewCustomerModal}
+                className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Pelanggan</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -647,8 +793,8 @@ export function CustomersView({
         )}
       </div>
 
-      {/* Add / Edit Customer Modal */}
-      {showAddModal && (
+      {/* Add / Edit Customer Modal (Admin Only) */}
+      {isAdmin && showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveCustomer}
@@ -715,27 +861,24 @@ export function CustomersView({
                 />
               </label>
               <label className="block">
-                <span className="text-slate-300">IP Address Target</span>
+                <span className="text-slate-300">
+                  Password PPPoE {editingCustomer ? '(Opsional)' : '(Opsional, default 123456)'}
+                </span>
                 <input
-                  required
-                  value={ipAddress}
-                  onChange={(e) => setIpAddress(e.target.value)}
+                  type="password"
+                  value={pppoePassword}
+                  onChange={(e) => setPppoePassword(e.target.value)}
+                  placeholder="••••••••"
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
                 />
               </label>
               <label className="block">
-                <span className="text-slate-300">Paket Internet</span>
-                <select
-                  value={planId}
-                  onChange={(e) => setPlanId(e.target.value)}
-                  className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 focus:border-cyan-500 focus:outline-none"
-                >
-                  {plans.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} — {formatIdr(p.priceIdr)}
-                    </option>
-                  ))}
-                </select>
+                <span className="text-slate-300">IP Address Target</span>
+                <input
+                  value={ipAddress}
+                  onChange={(e) => setIpAddress(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
+                />
               </label>
               <label className="block">
                 <span className="text-slate-300">Tanggal Jatuh Tempo (1-28)</span>
@@ -748,6 +891,29 @@ export function CustomersView({
                   onChange={(e) => setDueDay(Number(e.target.value))}
                   className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono focus:border-cyan-500 focus:outline-none"
                 />
+              </label>
+              <label className="block sm:col-span-2">
+                <span className="text-slate-300">Paket Internet</span>
+                <select
+                  value={planId}
+                  onChange={(e) => setPlanId(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 focus:border-cyan-500 focus:outline-none"
+                >
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatIdr(p.priceIdr)} (Profile: {p.mikrotikProfile})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sm:col-span-2 inline-flex items-center gap-2 text-slate-300 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncCustToMikrotik}
+                  onChange={(e) => setSyncCustToMikrotik(e.target.checked)}
+                  className="rounded border-slate-700 accent-cyan-500"
+                />
+                <span>Sinkronkan otomatis ke PPPoE Secret MikroTik saat disimpan</span>
               </label>
             </div>
 
@@ -771,8 +937,8 @@ export function CustomersView({
         </div>
       )}
 
-      {/* Termination Reason Modal */}
-      {terminatingCustomer && (
+      {/* Termination Reason Modal (Admin Only) */}
+      {isAdmin && terminatingCustomer && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <form
             onSubmit={handleConfirmTerminate}
@@ -786,7 +952,7 @@ export function CustomersView({
               <span className="text-slate-100 font-medium">
                 {terminatingCustomer.fullName}
               </span>{' '}
-              agar muncul pada laporan analitik pelanggan terminated.
+              (PPPoE pada MikroTik akan otomatis dinonaktifkan).
             </p>
             <label className="block text-xs">
               <span className="text-slate-300">Alasan Berhenti</span>
@@ -816,17 +982,20 @@ export function CustomersView({
         </div>
       )}
 
-      {/* Manage Internet Plans Modal */}
+      {/* Manage Internet Plans Modal (Admin CRUD / User Read-Only) */}
       {showPlanModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-xl bg-[#0F1623] border border-slate-700 p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-xl bg-[#0F1623] border border-slate-700 p-6 space-y-5 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-display font-semibold text-white">
                 Daftar Paket Langganan Internet
               </h3>
               <button
                 type="button"
-                onClick={() => setShowPlanModal(false)}
+                onClick={() => {
+                  setShowPlanModal(false);
+                  resetPlanForm();
+                }}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -842,82 +1011,141 @@ export function CustomersView({
                   <div>
                     <p className="font-semibold text-slate-100">{p.name}</p>
                     <p className="text-slate-400 font-mono mt-0.5">
-                      {p.downloadMbps}M / {p.uploadMbps}M · Profile: {p.mikrotikProfile}
+                      ↓ {p.downloadMbps}M / ↑ {p.uploadMbps}M · Profile: {p.mikrotikProfile}
                     </p>
                   </div>
-                  <span className="font-mono font-semibold text-cyan-400">
-                    {formatIdr(p.priceIdr)}/bln
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-semibold text-cyan-400">
+                      {formatIdr(p.priceIdr)}/bln
+                    </span>
+                    {isAdmin && (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditPlan(p)}
+                          title="Edit Paket"
+                          className="p-1.5 rounded border border-slate-700 hover:border-cyan-500/60 text-slate-300 hover:text-cyan-300 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction === `del-plan-${p.id}`}
+                          onClick={() => void handleDeletePlanItem(p)}
+                          title="Hapus Paket"
+                          className="p-1.5 rounded border border-slate-700 hover:border-red-500/60 text-slate-400 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
+              {plans.length === 0 && (
+                <p className="p-4 text-xs text-slate-500 bg-[#070B12]">
+                  Belum ada paket layanan internet terdaftar.
+                </p>
+              )}
             </div>
 
-            <form onSubmit={handleCreatePlanSubmit} className="pt-4 border-t border-slate-800 space-y-3 text-xs">
-              <p className="font-semibold text-slate-200">Tambah Paket Baru</p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <label className="col-span-2">
-                  <span className="text-slate-400">Nama Paket</span>
-                  <input
-                    required
-                    value={planName}
-                    onChange={(e) => setPlanName(e.target.value)}
-                    placeholder="Ultra 75 Mbps"
-                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100"
-                  />
-                </label>
-                <label>
-                  <span className="text-slate-400">Down (Mbps)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={planDown}
-                    onChange={(e) => setPlanDown(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
-                  />
-                </label>
-                <label>
-                  <span className="text-slate-400">Up (Mbps)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={planUp}
-                    onChange={(e) => setPlanUp(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="col-span-2">
-                  <span className="text-slate-400">Harga Bulanan (IDR)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={planPrice}
-                    onChange={(e) => setPlanPrice(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="col-span-2">
-                  <span className="text-slate-400">Profile MikroTik</span>
-                  <input
-                    required
-                    value={planProfile}
-                    onChange={(e) => setPlanProfile(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
-                  />
-                </label>
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={busyAction === 'save-plan'}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
-                >
-                  Simpan Paket
-                </button>
-              </div>
-            </form>
+            {isAdmin && (
+              <form
+                onSubmit={handleSavePlanSubmit}
+                className="pt-4 border-t border-slate-800 space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <p className="font-semibold text-slate-200">
+                    {editingPlan ? `Edit Paket: ${editingPlan.name}` : 'Tambah Paket Baru'}
+                  </p>
+                  {editingPlan && (
+                    <button
+                      type="button"
+                      onClick={resetPlanForm}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Batal Edit
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <label className="col-span-2">
+                    <span className="text-slate-400">Nama Paket</span>
+                    <input
+                      required
+                      value={planName}
+                      onChange={(e) => setPlanName(e.target.value)}
+                      placeholder="Ultra 75 Mbps"
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100"
+                    />
+                  </label>
+                  <label>
+                    <span className="text-slate-400">Down (Mbps)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={planDown}
+                      onChange={(e) => setPlanDown(Number(e.target.value))}
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
+                    />
+                  </label>
+                  <label>
+                    <span className="text-slate-400">Up (Mbps)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={planUp}
+                      onChange={(e) => setPlanUp(Number(e.target.value))}
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
+                    />
+                  </label>
+                  <label className="col-span-2">
+                    <span className="text-slate-400">Harga Bulanan (IDR)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={planPrice}
+                      onChange={(e) => setPlanPrice(Number(e.target.value))}
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
+                    />
+                  </label>
+                  <label className="col-span-2">
+                    <span className="text-slate-400">Profile MikroTik</span>
+                    <input
+                      required
+                      value={planProfile}
+                      onChange={(e) => setPlanProfile(e.target.value)}
+                      className="mt-1 w-full px-3 py-2 rounded-lg bg-[#070B12] border border-slate-800 text-slate-100 font-mono"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncPlanToMikrotik}
+                      onChange={(e) => setSyncPlanToMikrotik(e.target.checked)}
+                      className="rounded border-slate-700 accent-cyan-500"
+                    />
+                    <span>Buat / Perbarui PPP Profile di MikroTik secara otomatis</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={busyAction === 'save-plan'}
+                    className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    {busyAction === 'save-plan'
+                      ? 'Menyimpan...'
+                      : editingPlan
+                      ? 'Perbarui Paket'
+                      : 'Simpan Paket'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

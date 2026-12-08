@@ -7,6 +7,7 @@ export type InstallationStatus = 'scheduled' | 'survey' | 'installing' | 'comple
 export type WaProvider = 'fonnte' | 'wablas' | 'custom_webhook' | 'wa_me_only';
 export type NavSection =
   | 'overview'
+  | 'mikrotik'
   | 'customers'
   | 'billing'
   | 'operations'
@@ -137,6 +138,93 @@ export interface CustomerLiveTraffic {
   latencyMs: number;
 }
 
+export interface MikrotikInterfaceRow {
+  id: string;
+  name: string;
+  type: string;
+  running: boolean;
+  disabled: boolean;
+  rxMbps: number;
+  txMbps: number;
+  rxByteGb: number;
+  txByteGb: number;
+  comment?: string;
+}
+
+export interface MikrotikPppSecretRow {
+  id: string;
+  name: string;
+  service: string;
+  profile: string;
+  remoteAddress: string;
+  localAddress: string;
+  disabled: boolean;
+  comment: string;
+  online: boolean;
+  uptime: string;
+  callerId: string;
+  activeIp: string;
+  rxMbps: number;
+  txMbps: number;
+  linkedCustomerId?: string;
+  linkedCustomerName?: string;
+}
+
+export interface MikrotikQueueRow {
+  id: string;
+  name: string;
+  target: string;
+  maxLimit: string;
+  rxMbps: number;
+  txMbps: number;
+  totalGb: number;
+  disabled: boolean;
+  comment: string;
+}
+
+export interface MikrotikProfileRow {
+  id: string;
+  name: string;
+  rateLimit: string;
+  localAddress: string;
+  remoteAddress: string;
+  onlyOne: string;
+}
+
+export interface MikrotikLogRow {
+  id: string;
+  time: string;
+  topics: string;
+  message: string;
+}
+
+export interface MikrotikRemoteSnapshot {
+  mode: 'live' | 'simulator';
+  fallbackReason?: string;
+  host: string;
+  port: number;
+  useTls: boolean;
+  system: {
+    identity: string;
+    version: string;
+    boardName: string;
+    architecture: string;
+    uptime: string;
+    cpuLoad: number;
+    freeMemoryMb: number;
+    totalMemoryMb: number;
+    activePppCount: number;
+    totalSecretsCount: number;
+    totalQueuesCount: number;
+  };
+  interfaces: MikrotikInterfaceRow[];
+  secrets: MikrotikPppSecretRow[];
+  queues: MikrotikQueueRow[];
+  profiles: MikrotikProfileRow[];
+  logs: MikrotikLogRow[];
+  fetchedAt: string;
+}
+
 export interface MikrotikTelemetrySnapshot {
   mode: 'live' | 'simulator';
   fallbackReason?: string;
@@ -200,12 +288,28 @@ export interface CashCategory {
 }
 
 export type WebsiteRole = 'admin' | 'user';
+export type PermissionLevel = 'none' | 'view' | 'crud';
+export type MenuPermissions = Record<NavSection, PermissionLevel>;
+
+export interface RoleTemplate {
+  id: string;
+  name: string;
+  description: string;
+  permissions: MenuPermissions;
+  isSystem?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface AccessRole {
   id: string;
   email: string;
   displayName: string;
   role: WebsiteRole;
+  isSuperAdmin: boolean;
+  roleName: string;
+  roleId?: string;
+  permissions: MenuPermissions;
   isActive: boolean;
   createdBy: string;
   createdAt?: TimestampValue;

@@ -12,7 +12,9 @@ import {
   RefreshCw,
   Router,
   Settings,
+  ShieldAlert,
   ShieldCheck,
+  Terminal,
   UserPlus,
   Users,
   X,
@@ -23,11 +25,13 @@ import { AuthGate } from './components/AuthGate';
 import { BillingView } from './components/BillingView';
 import { CustomersView } from './components/CustomersView';
 import { InventoryView } from './components/InventoryView';
+import { MikrotikRemoteView } from './components/MikrotikRemoteView';
 import { OperationalFinanceView } from './components/OperationalFinanceView';
 import { OverviewView } from './components/OverviewView';
 import { SettingsView } from './components/SettingsView';
 import {
   authFetch,
+  buildMenuPermissions,
   completeInstallationAndActivateCustomer,
   createCashCategory,
   createCustomer,
@@ -39,8 +43,12 @@ import {
   deleteCashCategory,
   deleteCustomerRecord,
   deleteInventoryItem,
+  deleteInvoiceRecord,
   deleteOperationalTransaction,
+  deleteRoleTemplate,
+  deleteServicePlan,
   fetchMembers,
+  fetchRoleTemplates,
   fetchWorkspace,
   generateMonthlyInvoicesForActiveCustomers,
   getInventoryEvidence,
@@ -54,12 +62,15 @@ import {
   seedInitialIspData,
   seedInventorySampleData,
   seedOperationalSampleData,
+  syncCustomersFromMikrotik,
   updateCustomerProfile,
   updateCustomerStatus,
   updateInstallationStatus,
   updateInventoryItemProfile,
   updateOperationalTransaction,
+  updateServicePlan,
   upsertAccessRole,
+  upsertRoleTemplate,
 } from './lib/ispService';
 import type {
   AccessRole,
@@ -70,28 +81,30 @@ import type {
   InventoryItem,
   InventoryMovement,
   Invoice,
+  MenuPermissions,
   MikrotikTelemetrySnapshot,
   NavSection,
   OperationalTransaction,
+  RoleTemplate,
   ServicePlan,
   TrafficHistoryPoint,
   WaLog,
-  WebsiteRole,
 } from './lib/ispTypes';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Activity }> = [
   { id: 'overview', label: 'Ringkasan NOC', icon: Activity },
-  { id: 'customers', label: 'Pelanggan & MikroTik', icon: Users },
+  { id: 'mikrotik', label: 'Remote MikroTik', icon: Terminal },
+  { id: 'customers', label: 'Pelanggan & Paket', icon: Users },
   { id: 'billing', label: 'Keuangan & Invoice WA', icon: CreditCard },
   { id: 'operations', label: 'Keuangan Operasional', icon: Receipt },
   { id: 'inventory', label: 'Inventory & Stok', icon: Package },
   { id: 'analytics', label: 'Analitik & Pemasangan', icon: BarChart3 },
-  { id: 'settings', label: 'Akses Anggota & Integrasi', icon: Settings },
+  { id: 'settings', label: 'Role, Akun & Integrasi', icon: Settings },
 ];
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AccessRole | null>(null);
-  const [previewAsUser, setPreviewAsUser] = useState(false);
+  const [previewRoleId, setPreviewRoleId] = useState<string>('self');
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -107,6 +120,7 @@ export default function App() {
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
   const [accessRoles, setAccessRoles] = useState<AccessRole[]>([]);
+  const [roleTemplates, setRoleTemplates] = useState<RoleTemplate[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [appError, setAppError] = useState<string | null>(null);
@@ -116,7 +130,60 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<MikrotikTelemetrySnapshot | null>(null);
   const [trafficHistory, setTrafficHistory] = useState<TrafficHistoryPoint[]>([]);
 
-  const actualRole: WebsiteRole | null = currentUser ? currentUser.role : null;
+  const effectiveIsSuperAdmin = Boolean(currentUser?.isSuperAdmin && previewRoleId === 'self');
+
+  const effectivePermissions = useMemo<MenuPermissions>(() => {
+    if (!currentUser) return buildMenuPermissions('none');
+    if (effectiveIsSuperAdmin) return buildMenuPermissions('crud');
+    if (currentUser.isSuperAdmin && previewRoleId === 'viewer') {
+      return {
+        ...buildMenuPermissions('view'),
+        settings: 'none',
+      };
+    }
+    if (currentUser.isSuperAdmin && previewRoleId !== 'self') {
+      const tpl = roleTemplates.find((r) => r.id === previewRoleId);
+      if (tpl) return tpl.permissions;
+    }
+    return currentUser.permissions || buildMenuPermissions('none');
+  }, [currentUser, effectiveIsSuperAdmin, previewRoleId, roleTemplates]);
+
+  const effectiveRoleName = useMemo(() => {
+    if (!currentUser) return '';
+    if (effectiveIsSuperAdmin) return currentUser.roleName || 'Super Admin';
+    if (currentUser.isSuperAdmin && previewRoleId === 'viewer') {
+      return 'User (Lihat Saja)';
+    }
+    if (currentUser.isSuperAdmin && previewRoleId !== 'self') {
+      const tpl = roleTemplates.find((r) => r.id === previewRoleId);
+      if (tpl) return tpl.name;
+    }
+    return currentUser.roleName || (currentUser.isSuperAdmin ? 'Super Admin' : 'User');
+  }, [currentUser, effectiveIsSuperAdmin, previewRoleId, roleTemplates]);
+
+  const visibleNavItems = useMemo(() => {
+    return NAV_ITEMS.filter(
+      (item) =>
+        effectiveIsSuperAdmin ||
+        (effectivePermissions[item.id] && effectivePermissions[item.id] !== 'none')
+    );
+  }, [effectiveIsSuperAdmin, effectivePermissions]);
+
+  const canPollTraffic = Boolean(
+    currentUser &&
+      (effectiveIsSuperAdmin ||
+        effectivePermissions.overview !== 'none' ||
+        effectivePermissions.mikrotik !== 'none' ||
+        effectivePermissions.customers !== 'none')
+  );
+
+  useEffect(() => {
+    if (!currentUser || visibleNavItems.length === 0) return;
+    const isCurrentVisible = visibleNavItems.some((item) => item.id === activeSection);
+    if (!isCurrentVisible) {
+      setActiveSection(visibleNavItems[0].id);
+    }
+  }, [currentUser, visibleNavItems, activeSection]);
 
   const refreshWorkspace = useCallback(
     async (showSpinner = false) => {
@@ -135,11 +202,13 @@ export default function App() {
         setInventoryItems(ws.inventoryItems);
         setInventoryMovements(ws.inventoryMovements);
 
-        if (currentUser.role === 'admin') {
-          const members = await fetchMembers();
+        if (currentUser.isSuperAdmin) {
+          const [members, roles] = await Promise.all([fetchMembers(), fetchRoleTemplates()]);
           setAccessRoles(members);
+          setRoleTemplates(roles);
         } else {
           setAccessRoles([]);
+          setRoleTemplates([]);
         }
         setAppError(null);
       } catch (err) {
@@ -165,7 +234,7 @@ export default function App() {
   }, [configs]);
 
   const pollMikrotikTraffic = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || !canPollTraffic) return;
     const planMap = new Map(plans.map((p) => [p.id, p]));
     const payloadCustomers = customers.map((c) => {
       const plan = planMap.get(c.planId);
@@ -207,22 +276,23 @@ export default function App() {
     } catch {
       // Transient polling error handled silently until next cycle
     }
-  }, [currentUser, plans, customers, activeConfig]);
+  }, [currentUser, canPollTraffic, plans, customers, activeConfig]);
 
   useEffect(() => {
-    if (!currentUser || pollingPaused) return;
+    if (!currentUser || !canPollTraffic || pollingPaused) return;
     void pollMikrotikTraffic();
     const timer = setInterval(() => {
       void pollMikrotikTraffic();
     }, 3000);
     return () => clearInterval(timer);
-  }, [currentUser, pollingPaused, pollMikrotikTraffic]);
+  }, [currentUser, canPollTraffic, pollingPaused, pollMikrotikTraffic]);
 
   async function handleLogout() {
     await logoutSession();
     setCurrentUser(null);
-    setPreviewAsUser(false);
+    setPreviewRoleId('self');
     setAccessRoles([]);
+    setRoleTemplates([]);
     setPlans([]);
     setCustomers([]);
     setInvoices([]);
@@ -238,25 +308,44 @@ export default function App() {
     setAppError(null);
   }
 
-  if (!currentUser || !actualRole) {
+  function handleNavigate(target: NavSection) {
+    if (
+      effectiveIsSuperAdmin ||
+      (effectivePermissions[target] && effectivePermissions[target] !== 'none')
+    ) {
+      setActiveSection(target);
+      setMobileMenuOpen(false);
+    }
+  }
+
+  function canCrud(section: NavSection): boolean {
+    return effectiveIsSuperAdmin || effectivePermissions[section] === 'crud';
+  }
+
+  if (!currentUser) {
     return (
       <AuthGate
         onAuthenticated={(member) => {
           setCurrentUser(member);
-          setPreviewAsUser(false);
-          setActiveSection('overview');
+          setPreviewRoleId('self');
+          const firstAllowed = NAV_ITEMS.find(
+            (item) =>
+              member.isSuperAdmin ||
+              (member.permissions?.[item.id] && member.permissions[item.id] !== 'none')
+          );
+          setActiveSection(firstAllowed?.id || 'overview');
         }}
       />
     );
   }
 
-  const effectiveRole: WebsiteRole =
-    actualRole === 'admin' && previewAsUser ? 'user' : actualRole;
-  const isAdmin = effectiveRole === 'admin';
-  const currentNav = NAV_ITEMS.find((item) => item.id === activeSection) || NAV_ITEMS[0];
+  const currentNav =
+    visibleNavItems.find((item) => item.id === activeSection) ||
+    visibleNavItems[0] ||
+    NAV_ITEMS[0];
 
   async function handleSeedData() {
-    if (!currentUser || !isAdmin) return;
+    if (!currentUser || !effectiveIsSuperAdmin) return;
     setSeeding(true);
     try {
       await seedInitialIspData();
@@ -290,17 +379,14 @@ export default function App() {
           </div>
 
           <nav className="p-3 space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeSection === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveSection(item.id);
-                    setMobileMenuOpen(false);
-                  }}
+                  onClick={() => handleNavigate(item.id)}
                   className={`w-full px-3.5 py-2.5 rounded-lg text-xs font-medium flex items-center gap-3 transition-colors whitespace-nowrap cursor-pointer ${
                     isActive
                       ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/35'
@@ -313,18 +399,18 @@ export default function App() {
               );
             })}
 
-            {actualRole === 'admin' && (
+            {currentUser.isSuperAdmin && (
               <button
                 type="button"
                 onClick={() => {
-                  setPreviewAsUser(false);
+                  setPreviewRoleId('self');
                   setActiveSection('settings');
                   setMobileMenuOpen(false);
                 }}
                 className="w-full mt-2 px-3.5 py-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-semibold text-cyan-300 flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
-                <span>Tambah Anggota (Admin)</span>
+                <span>Kelola Role &amp; Akun</span>
               </button>
             )}
           </nav>
@@ -336,44 +422,38 @@ export default function App() {
             <p className="font-semibold text-white truncate">{currentUser.displayName}</p>
             <p className="font-mono text-slate-400 truncate text-[11px]">{currentUser.email}</p>
             <div className="flex items-center gap-1.5 pt-0.5">
-              {isAdmin ? (
+              {effectiveIsSuperAdmin ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-cyan-300">
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>Akses Admin (Full)</span>
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span className="truncate">Super Admin (Full Akses)</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300">
-                  <Eye className="w-3 h-3" />
-                  <span>Akses User (Lihat &amp; Input)</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 max-w-full">
+                  <Eye className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{effectiveRoleName}</span>
                 </span>
               )}
             </div>
           </div>
 
-          {actualRole === 'admin' && (
-            <div className="rounded-lg border border-slate-800 bg-[#070B12] p-1 flex items-center gap-1 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setPreviewAsUser(false)}
-                className={`flex-1 py-1.5 px-2 rounded-md font-medium transition-colors cursor-pointer ${
-                  !previewAsUser
-                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
+          {currentUser.isSuperAdmin && (
+            <div className="space-y-1">
+              <label className="block text-[10px] font-medium text-slate-400 uppercase tracking-wide">
+                Simulasi Tampilan Role
+              </label>
+              <select
+                value={previewRoleId}
+                onChange={(e) => setPreviewRoleId(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#070B12] border border-slate-800 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
               >
-                Mode Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewAsUser(true)}
-                className={`flex-1 py-1.5 px-2 rounded-md font-medium transition-colors cursor-pointer ${
-                  previewAsUser
-                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                Mode User
-              </button>
+                <option value="self">Mode Super Admin (Full)</option>
+                {roleTemplates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    Preview: {tpl.name}
+                  </option>
+                ))}
+                <option value="viewer">Preview: User (Lihat Saja)</option>
+              </select>
             </div>
           )}
 
@@ -412,7 +492,7 @@ export default function App() {
               </span>
               <span className="text-slate-600 hidden sm:inline">/</span>
               <h1 className="font-display font-semibold text-white truncate">
-                {currentNav.label}
+                {visibleNavItems.length > 0 ? currentNav.label : 'Akses Menu Dibatasi'}
               </h1>
             </div>
           </div>
@@ -427,42 +507,46 @@ export default function App() {
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
 
-            <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-300 px-3 py-1.5 rounded-lg bg-[#070B12] border border-slate-800">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  pollingPaused
-                    ? 'bg-slate-500'
-                    : telemetry?.mode === 'live'
-                    ? 'bg-emerald-400'
-                    : 'bg-cyan-400'
-                }`}
-              />
-              <span>
-                {pollingPaused
-                  ? 'Polling Dijeda'
-                  : telemetry?.mode === 'live'
-                  ? 'MikroTik Live'
-                  : 'Simulator Traffic'}
-              </span>
-            </div>
+            {canPollTraffic && (
+              <>
+                <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-300 px-3 py-1.5 rounded-lg bg-[#070B12] border border-slate-800">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      pollingPaused
+                        ? 'bg-slate-500'
+                        : telemetry?.mode === 'live'
+                        ? 'bg-emerald-400'
+                        : 'bg-cyan-400'
+                    }`}
+                  />
+                  <span>
+                    {pollingPaused
+                      ? 'Polling Dijeda'
+                      : telemetry?.mode === 'live'
+                      ? 'MikroTik Live'
+                      : 'Simulator Traffic'}
+                  </span>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => setPollingPaused((p) => !p)}
-              className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/60 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              {pollingPaused ? (
-                <>
-                  <Play className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Lanjutkan</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Jeda Traffic</span>
-                </>
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setPollingPaused((p) => !p)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-cyan-500/60 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  {pollingPaused ? (
+                    <>
+                      <Play className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Lanjutkan</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Jeda Traffic</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -480,204 +564,262 @@ export default function App() {
             </div>
           )}
 
-          {activeSection === 'overview' && (
-            <OverviewView
-              customers={customers}
-              invoices={invoices}
-              installations={installations}
-              telemetry={telemetry}
-              trafficHistory={trafficHistory}
-              loadingData={loadingData}
-              seeding={seeding}
-              isAdmin={isAdmin}
-              onSeedData={handleSeedData}
-              onNavigate={setActiveSection}
-              onQuickMarkPaid={async (invoiceId) => {
-                await markInvoicePaid(invoiceId);
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+          {visibleNavItems.length === 0 ? (
+            <div className="p-8 rounded-xl bg-[#0F1623] border border-amber-500/40 text-center space-y-3 max-w-lg mx-auto mt-10">
+              <ShieldAlert className="w-8 h-8 text-amber-400 mx-auto" />
+              <h2 className="text-base font-display font-semibold text-white">
+                Belum Ada Menu Yang Dibuka Untuk Akun Ini
+              </h2>
+              <p className="text-xs text-slate-400">
+                Role <strong className="text-slate-200">{effectiveRoleName}</strong> belum
+                memiliki izin akses ke menu mana pun. Hubungi Super Admin untuk mengatur hak
+                akses menu divisi Anda.
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeSection === 'overview' && effectivePermissions.overview !== 'none' && (
+                <OverviewView
+                  customers={customers}
+                  invoices={invoices}
+                  installations={installations}
+                  telemetry={telemetry}
+                  trafficHistory={trafficHistory}
+                  loadingData={loadingData}
+                  seeding={seeding}
+                  isAdmin={canCrud('billing')}
+                  canSeed={effectiveIsSuperAdmin}
+                  onSeedData={handleSeedData}
+                  onNavigate={handleNavigate}
+                  onQuickMarkPaid={async (invoiceId) => {
+                    await markInvoicePaid(invoiceId);
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
 
-          {activeSection === 'customers' && (
-            <CustomersView
-              customers={customers}
-              plans={plans}
-              config={activeConfig}
-              telemetry={telemetry}
-              isAdmin={isAdmin}
-              onCreateCustomer={async (payload) => {
-                await createCustomer(payload);
-                await refreshWorkspace(false);
-              }}
-              onUpdateCustomer={async (customerId, payload) => {
-                await updateCustomerProfile(customerId, payload);
-                await refreshWorkspace(false);
-              }}
-              onUpdateStatus={async (customerId, status, reason) => {
-                await updateCustomerStatus(customerId, status, reason);
-                await refreshWorkspace(false);
-              }}
-              onDeleteCustomer={async (customerId) => {
-                await deleteCustomerRecord(customerId);
-                await refreshWorkspace(false);
-              }}
-              onCreatePlan={async (payload) => {
-                await createServicePlan(payload);
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+              {activeSection === 'mikrotik' && effectivePermissions.mikrotik !== 'none' && (
+                <MikrotikRemoteView
+                  config={activeConfig}
+                  isAdmin={canCrud('mikrotik')}
+                  onNavigate={handleNavigate}
+                  onWorkspaceSynced={() => refreshWorkspace(false)}
+                />
+              )}
 
-          {activeSection === 'billing' && (
-            <BillingView
-              invoices={invoices}
-              waLogs={waLogs}
-              config={activeConfig}
-              isAdmin={isAdmin}
-              onGenerateInvoices={async (period) => {
-                const count = await generateMonthlyInvoicesForActiveCustomers(period);
-                await refreshWorkspace(false);
-                return count;
-              }}
-              onMarkPaid={async (invoiceId) => {
-                await markInvoicePaid(invoiceId);
-                await refreshWorkspace(false);
-              }}
-              onRecordWaDispatch={async (invoice, params) => {
-                await recordWaInvoiceDispatch(invoice, params);
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+              {activeSection === 'customers' && effectivePermissions.customers !== 'none' && (
+                <CustomersView
+                  customers={customers}
+                  plans={plans}
+                  config={activeConfig}
+                  telemetry={telemetry}
+                  isAdmin={canCrud('customers')}
+                  onCreateCustomer={async (payload) => {
+                    const res = await createCustomer(payload);
+                    await refreshWorkspace(false);
+                    return res.mikrotikSync;
+                  }}
+                  onUpdateCustomer={async (customerId, payload) => {
+                    const res = await updateCustomerProfile(customerId, payload);
+                    await refreshWorkspace(false);
+                    return res.mikrotikSync;
+                  }}
+                  onUpdateStatus={async (customerId, status, reason) => {
+                    await updateCustomerStatus(customerId, status, reason);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteCustomer={async (customerId, deleteFromMikrotik) => {
+                    await deleteCustomerRecord(customerId, deleteFromMikrotik);
+                    await refreshWorkspace(false);
+                  }}
+                  onCreatePlan={async (payload) => {
+                    const res = await createServicePlan(payload);
+                    await refreshWorkspace(false);
+                    return res.mikrotikSync;
+                  }}
+                  onUpdatePlan={async (planId, payload) => {
+                    const res = await updateServicePlan(planId, payload);
+                    await refreshWorkspace(false);
+                    return res.mikrotikSync;
+                  }}
+                  onDeletePlan={async (planId) => {
+                    await deleteServicePlan(planId);
+                    await refreshWorkspace(false);
+                  }}
+                  onSyncFromMikrotik={async () => {
+                    const res = await syncCustomersFromMikrotik();
+                    await refreshWorkspace(false);
+                    return res;
+                  }}
+                />
+              )}
 
-          {activeSection === 'operations' && (
-            <OperationalFinanceView
-              invoices={invoices}
-              transactions={operationalTx}
-              categories={cashCategories}
-              config={activeConfig}
-              isAdmin={isAdmin}
-              onCreateTransaction={async (payload) => {
-                await createOperationalTransaction(payload);
-                await refreshWorkspace(false);
-              }}
-              onUpdateTransaction={async (existingTx, payload) => {
-                await updateOperationalTransaction(existingTx, payload);
-                await refreshWorkspace(false);
-              }}
-              onDeleteTransaction={async (tx) => {
-                await deleteOperationalTransaction(tx);
-                await refreshWorkspace(false);
-              }}
-              onFetchEvidence={(evidenceId) => getOperationalEvidence(evidenceId)}
-              onCreateCategory={async (name, txType) => {
-                await createCashCategory(name, txType);
-                await refreshWorkspace(false);
-              }}
-              onDeleteCategory={async (catId) => {
-                await deleteCashCategory(catId);
-                await refreshWorkspace(false);
-              }}
-              onSeedOperationalSample={async () => {
-                await seedOperationalSampleData();
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+              {activeSection === 'billing' && effectivePermissions.billing !== 'none' && (
+                <BillingView
+                  invoices={invoices}
+                  waLogs={waLogs}
+                  config={activeConfig}
+                  isAdmin={canCrud('billing')}
+                  onGenerateInvoices={async (period) => {
+                    const count = await generateMonthlyInvoicesForActiveCustomers(period);
+                    await refreshWorkspace(false);
+                    return count;
+                  }}
+                  onMarkPaid={async (invoiceId) => {
+                    await markInvoicePaid(invoiceId);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteInvoice={async (invoiceId) => {
+                    await deleteInvoiceRecord(invoiceId);
+                    await refreshWorkspace(false);
+                  }}
+                  onRecordWaDispatch={async (invoice, params) => {
+                    await recordWaInvoiceDispatch(invoice, params);
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
 
-          {activeSection === 'inventory' && (
-            <InventoryView
-              items={inventoryItems}
-              movements={inventoryMovements}
-              config={activeConfig}
-              isAdmin={isAdmin}
-              operatorEmail={currentUser.displayName || currentUser.email}
-              onCreateItem={async (payload) => {
-                const id = await createInventoryItem(payload);
-                await refreshWorkspace(false);
-                return id;
-              }}
-              onUpdateItem={async (itemId, payload) => {
-                await updateInventoryItemProfile(itemId, payload);
-                await refreshWorkspace(false);
-              }}
-              onDeleteItem={async (itemId) => {
-                await deleteInventoryItem(itemId);
-                await refreshWorkspace(false);
-              }}
-              onRecordInbound={async (item, payload) => {
-                const moveId = await recordInventoryInbound(item, payload);
-                await refreshWorkspace(false);
-                return moveId;
-              }}
-              onRecordOutbound={async (item, payload) => {
-                const move = await recordInventoryOutbound(item, payload);
-                await refreshWorkspace(false);
-                return move;
-              }}
-              onFetchEvidence={(evidenceId) => getInventoryEvidence(evidenceId)}
-              onSeedSampleInventory={async () => {
-                await seedInventorySampleData();
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+              {activeSection === 'operations' && effectivePermissions.operations !== 'none' && (
+                <OperationalFinanceView
+                  invoices={invoices}
+                  transactions={operationalTx}
+                  categories={cashCategories}
+                  config={activeConfig}
+                  isAdmin={canCrud('operations')}
+                  onCreateTransaction={async (payload) => {
+                    await createOperationalTransaction(payload);
+                    await refreshWorkspace(false);
+                  }}
+                  onUpdateTransaction={async (existingTx, payload) => {
+                    await updateOperationalTransaction(existingTx, payload);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteTransaction={async (tx) => {
+                    await deleteOperationalTransaction(tx);
+                    await refreshWorkspace(false);
+                  }}
+                  onFetchEvidence={(evidenceId) => getOperationalEvidence(evidenceId)}
+                  onCreateCategory={async (name, txType) => {
+                    await createCashCategory(name, txType);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteCategory={async (catId) => {
+                    await deleteCashCategory(catId);
+                    await refreshWorkspace(false);
+                  }}
+                  onSeedOperationalSample={async () => {
+                    await seedOperationalSampleData();
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
 
-          {activeSection === 'analytics' && (
-            <AnalyticsView
-              customers={customers}
-              invoices={invoices}
-              installations={installations}
-              plans={plans}
-              isAdmin={isAdmin}
-              onCreateInstallation={async (payload) => {
-                await createInstallationTicket(payload);
-                await refreshWorkspace(false);
-              }}
-              onUpdateInstallationStatus={async (installId, status, notes) => {
-                await updateInstallationStatus(installId, status, notes);
-                await refreshWorkspace(false);
-              }}
-              onCompleteInstallationAndActivate={async (
-                install,
-                plan,
-                pppoeUser,
-                ipAddress,
-                dueDay
-              ) => {
-                await completeInstallationAndActivateCustomer(
-                  install,
-                  plan,
-                  pppoeUser,
-                  ipAddress,
-                  dueDay
-                );
-                await refreshWorkspace(false);
-              }}
-            />
-          )}
+              {activeSection === 'inventory' && effectivePermissions.inventory !== 'none' && (
+                <InventoryView
+                  items={inventoryItems}
+                  movements={inventoryMovements}
+                  config={activeConfig}
+                  isAdmin={canCrud('inventory')}
+                  operatorEmail={currentUser.displayName || currentUser.email}
+                  onCreateItem={async (payload) => {
+                    const id = await createInventoryItem(payload);
+                    await refreshWorkspace(false);
+                    return id;
+                  }}
+                  onUpdateItem={async (itemId, payload) => {
+                    await updateInventoryItemProfile(itemId, payload);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteItem={async (itemId) => {
+                    await deleteInventoryItem(itemId);
+                    await refreshWorkspace(false);
+                  }}
+                  onRecordInbound={async (item, payload) => {
+                    const moveId = await recordInventoryInbound(item, payload);
+                    await refreshWorkspace(false);
+                    return moveId;
+                  }}
+                  onRecordOutbound={async (item, payload) => {
+                    const move = await recordInventoryOutbound(item, payload);
+                    await refreshWorkspace(false);
+                    return move;
+                  }}
+                  onFetchEvidence={(evidenceId) => getInventoryEvidence(evidenceId)}
+                  onSeedSampleInventory={async () => {
+                    await seedInventorySampleData();
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
 
-          {activeSection === 'settings' && (
-            <SettingsView
-              config={activeConfig}
-              isAdmin={isAdmin}
-              currentUserEmail={currentUser.email}
-              accessRoles={accessRoles}
-              onSaveConfig={async (values) => {
-                const cfgId = activeConfig?.id || 'cfg_default';
-                await saveIntegrationConfig(cfgId, values);
-                await refreshWorkspace(false);
-              }}
-              onSaveAccessRole={async (payload) => {
-                await upsertAccessRole(payload);
-                await refreshWorkspace(false);
-              }}
-              onDeleteAccessRole={async (roleId) => {
-                await deleteAccessRole(roleId);
-                await refreshWorkspace(false);
-              }}
-            />
+              {activeSection === 'analytics' && effectivePermissions.analytics !== 'none' && (
+                <AnalyticsView
+                  customers={customers}
+                  invoices={invoices}
+                  installations={installations}
+                  plans={plans}
+                  isAdmin={canCrud('analytics')}
+                  onCreateInstallation={async (payload) => {
+                    await createInstallationTicket(payload);
+                    await refreshWorkspace(false);
+                  }}
+                  onUpdateInstallationStatus={async (installId, status, notes) => {
+                    await updateInstallationStatus(installId, status, notes);
+                    await refreshWorkspace(false);
+                  }}
+                  onCompleteInstallationAndActivate={async (
+                    install,
+                    plan,
+                    pppoeUser,
+                    ipAddress,
+                    dueDay
+                  ) => {
+                    await completeInstallationAndActivateCustomer(
+                      install,
+                      plan,
+                      pppoeUser,
+                      ipAddress,
+                      dueDay
+                    );
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
+
+              {activeSection === 'settings' && effectivePermissions.settings !== 'none' && (
+                <SettingsView
+                  config={activeConfig}
+                  isSuperAdmin={effectiveIsSuperAdmin}
+                  canEditSettings={canCrud('settings')}
+                  currentUser={currentUser}
+                  accessRoles={accessRoles}
+                  roleTemplates={roleTemplates}
+                  onSaveConfig={async (values) => {
+                    const cfgId = activeConfig?.id || 'cfg_default';
+                    await saveIntegrationConfig(cfgId, values);
+                    await refreshWorkspace(false);
+                  }}
+                  onSaveAccessRole={async (payload) => {
+                    await upsertAccessRole(payload);
+                    await refreshWorkspace(false);
+                  }}
+                  onDeleteAccessRole={async (roleId) => {
+                    await deleteAccessRole(roleId);
+                    await refreshWorkspace(false);
+                  }}
+                  onSaveRoleTemplate={async (payload) => {
+                    const saved = await upsertRoleTemplate(payload);
+                    await refreshWorkspace(false);
+                    return saved;
+                  }}
+                  onDeleteRoleTemplate={async (roleId) => {
+                    await deleteRoleTemplate(roleId);
+                    await refreshWorkspace(false);
+                  }}
+                />
+              )}
+            </>
           )}
         </main>
       </div>

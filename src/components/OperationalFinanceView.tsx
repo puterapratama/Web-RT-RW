@@ -644,14 +644,16 @@ export function OperationalFinanceView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowCatModal(true)}
-            className="px-3 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Kategori</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowCatModal(true)}
+              className="px-3 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Kategori</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -668,14 +670,16 @@ export function OperationalFinanceView({
             <Printer className="w-3.5 h-3.5 text-cyan-400" />
             <span>Cetak / PDF</span>
           </button>
-          <button
-            type="button"
-            onClick={() => openNewTxModal('outflow')}
-            className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Catat Transaksi</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => openNewTxModal('outflow')}
+              className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Catat Transaksi</span>
+            </button>
+          )}
         </div>
       </div>
 
