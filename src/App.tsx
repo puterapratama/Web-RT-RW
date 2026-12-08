@@ -15,7 +15,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Terminal,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -398,21 +397,6 @@ export default function App() {
                 </button>
               );
             })}
-
-            {currentUser.isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewRoleId('self');
-                  setActiveSection('settings');
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full mt-2 px-3.5 py-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-semibold text-cyan-300 flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4 shrink-0" />
-                <span>Kelola Role &amp; Akun</span>
-              </button>
-            )}
           </nav>
         </div>
 
